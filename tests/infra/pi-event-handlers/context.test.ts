@@ -123,7 +123,13 @@ function harness(options: HarnessOptions = {}) {
 	const holder = createInstrumentsHolder();
 	const summary = createConversationSummaryState();
 	const summarizer = options.summarizer ?? createSummarizerFake();
-	const payloadCache: PayloadCacheState = { recallBlock: null, carrier: null, nextCarrier: null, applied: null };
+	const payloadCache: PayloadCacheState = {
+		recallBlock: null,
+		carrier: null,
+		nextCarrier: null,
+		applied: null,
+		responsePlacement: null,
+	};
 	registerContextHandler(createGatedPi(fake.pi, session), {
 		config: session,
 		store,

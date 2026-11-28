@@ -66,7 +66,13 @@ const user = () => ({ role: "user", content: "why?", timestamp: 1 }) as unknown;
 function harness(options: { state?: PayloadCacheState } = {}) {
 	const fake = createFakePi();
 	const session = createSessionConfig();
-	const state = options.state ?? { recallBlock: null, carrier: RECORD, nextCarrier: null, applied: null };
+	const state = options.state ?? {
+		recallBlock: null,
+		carrier: RECORD,
+		nextCarrier: null,
+		applied: null,
+		responsePlacement: null,
+	};
 	const gated = createGatedPi(fake.pi, session);
 	registerPayloadCacheCommitHandler(gated, state);
 	registerBeforeProviderRequestHandler(gated, state);
@@ -113,7 +119,7 @@ const RECALLING = { ...HANDOFF, messages: [{ role: "user", content: [text("own")
 
 test("a valid assistant response commits the record the payload call computed", () => {
 	const { state, fire } = harness({
-		state: { recallBlock: "block", carrier: null, nextCarrier: null, applied: null },
+		state: { recallBlock: "block", carrier: null, nextCarrier: null, applied: null, responsePlacement: null },
 	});
 	const computed: CarrierRecord = { index: 0, fingerprint: "own", block: "block" };
 
@@ -149,6 +155,58 @@ test("an assistant response with an invalid usage commits nothing", () => {
 	expect(state.carrier).toEqual(RECORD);
 });
 
+test("an invalid response still copies the placement the request it answered carried", () => {
+	const placement = { carrierRead: null, block: "cached" as const };
+	const { state, fire } = harness({
+		state: {
+			recallBlock: "block",
+			carrier: RECORD,
+			nextCarrier: { index: 1, fingerprint: "next", block: "block" },
+			applied: placement,
+			responsePlacement: null,
+		},
+	});
+
+	fire("message_end", assistant({ stopReason: "aborted" }));
+
+	expect(state.responsePlacement).toEqual(placement);
+	expect(state.carrier).toEqual(RECORD);
+});
+
+test("a valid response copies the placement and commits the record", () => {
+	const placement = { carrierRead: "fingerprint", block: "uncached" as const };
+	const { state, fire } = harness({
+		state: {
+			recallBlock: "block",
+			carrier: RECORD,
+			nextCarrier: { index: 1, fingerprint: "next", block: "block" },
+			applied: placement,
+			responsePlacement: null,
+		},
+	});
+
+	fire("message_end", assistant());
+
+	expect(state.responsePlacement).toEqual(placement);
+	expect(state.carrier).toEqual({ index: 1, fingerprint: "next", block: "block" });
+});
+
+test("a message with no placement copies null", () => {
+	const { state, fire } = harness({
+		state: {
+			recallBlock: null,
+			carrier: RECORD,
+			nextCarrier: null,
+			applied: null,
+			responsePlacement: { carrierRead: null, block: "cached" },
+		},
+	});
+
+	fire("message_end", assistant());
+
+	expect(state.responsePlacement).toBeNull();
+});
+
 test("a payload call with no message_end after it commits nothing", () => {
 	const { state, fire } = harness();
 
@@ -169,7 +227,7 @@ test("a user message and a tool result commit nothing", () => {
 
 test("a commit with no payload call before it invents no record, so the next handoff carries nothing", () => {
 	const { state, fire } = harness({
-		state: { recallBlock: null, carrier: null, nextCarrier: null, applied: null },
+		state: { recallBlock: null, carrier: null, nextCarrier: null, applied: null, responsePlacement: null },
 	});
 
 	fire("message_end", assistant());
@@ -180,7 +238,7 @@ test("a commit with no payload call before it invents no record, so the next han
 
 test("two valid commits in a row promote the record each payload call computed", () => {
 	const { state, fire } = harness({
-		state: { recallBlock: "block", carrier: null, nextCarrier: null, applied: null },
+		state: { recallBlock: "block", carrier: null, nextCarrier: null, applied: null, responsePlacement: null },
 	});
 	const later = { ...RECALLING, messages: [{ role: "user", content: [text("later"), text("block", PI)] }] };
 

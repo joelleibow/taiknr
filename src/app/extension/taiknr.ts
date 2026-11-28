@@ -32,7 +32,13 @@ export default function taiknr(pi: ExtensionAPI): void {
 	const recallCache: RecallCache = { lastPromptKey: "", lastRecalledIds: [] };
 	const conversation = createConversationStateHolder();
 	const summary = createConversationSummaryState();
-	const payloadCache: PayloadCacheState = { recallBlock: null, carrier: null, nextCarrier: null, applied: null };
+	const payloadCache: PayloadCacheState = {
+		recallBlock: null,
+		carrier: null,
+		nextCarrier: null,
+		applied: null,
+		responsePlacement: null,
+	};
 	const holder = createInstrumentsHolder();
 
 	// Handlers stay thin Pi event bridges; adapters translate Pi DTOs to domain contracts. Each

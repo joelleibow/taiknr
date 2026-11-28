@@ -1,6 +1,8 @@
+import type { RecallBlockState } from "../domain/request-facts.js";
+
 /**
- * The three facts the payload edit needs and hands on, declared pi-free so the domain, the
- * publisher and both handlers share one shape (design §5.2).
+ * The four facts the payload edit needs and hands on, declared pi-free so the use cases and the
+ * handlers share one shape (design §5.2).
  */
 
 /** Where the last committed request's carrier sat: its message index, the block before recall's block, and recall's block. */
@@ -13,7 +15,7 @@ export interface CarrierRecord {
 /** What the finished payload does with recall's block: an entry read through, and the block's own charge. */
 export interface AppliedPlacement {
 	carrierRead: string | null;
-	block: "cached" | "uncached" | null;
+	block: RecallBlockState;
 }
 
 /** The per-session cell the payload handler, the commit handler, recall's handler and the registrar share. */
@@ -25,4 +27,6 @@ export interface PayloadCacheState {
 	/** The next record the last payload call computed. */
 	nextCarrier: CarrierRecord | null;
 	applied: AppliedPlacement | null;
+	/** The placement of the request the latest assistant response answered, copied at every `message_end`. */
+	responsePlacement: AppliedPlacement | null;
 }
