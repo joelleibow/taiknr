@@ -1,8 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-// shortcut: `@earendil-works/pi-ai` is not a declared dependency; it is hoisted through
-// `@earendil-works/pi-coding-agent` in the committed lockfile (package-lock.json:667), tests only (M10).
 import {
 	type FauxProviderHandle,
 	fauxAssistantMessage,

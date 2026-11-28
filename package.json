@@ -13,10 +13,12 @@
 		"check": "npm run lint && npm run typecheck && npm run test"
 	},
 	"peerDependencies": {
-		"@earendil-works/pi-coding-agent": "*"
+		"@earendil-works/pi-coding-agent": "*",
+		"@earendil-works/pi-ai": "*"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.6.7",
+		"@earendil-works/pi-ai": "^1.5.2",
 		"@earendil-works/pi-coding-agent": "^1.5.2",
 		"@types/node": "^22",
 		"pi-jefferson": "0.14.0",
