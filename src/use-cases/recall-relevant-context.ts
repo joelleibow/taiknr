@@ -21,8 +21,10 @@ export interface RecallRelevantContextInput {
 }
 
 export interface RecallCache {
-	/** `<store size>|<prompt key>`, so a store that grew under one prompt is scored again (design decision 4). */
+	/** The prompt key alone, with no size prefix, so a prune under one prompt reuses the decisions (design §3.7). */
 	lastPromptKey: string;
+	/** The candidate ids the cached decisions were computed over, in store order. */
+	lastScoredIds: string[];
 	lastRecalledIds: string[];
 }
 
@@ -63,9 +65,11 @@ export async function recallRelevantContext(
 		cache: RecallCache;
 	},
 ): Promise<RecalledOutput[]> {
-	const token = `${deps.store.size()}|${input.promptKey}`;
-
-	if (deps.cache.lastPromptKey === token) {
+	const candidates = deps.store.getAll().filter(({ id }) => input.eligibleIds.has(id));
+	const scored = new Set(deps.cache.lastScoredIds);
+	// A hit needs the same key and no candidate outside the cached decisions, so a prune still hits.
+	const hit = deps.cache.lastPromptKey === input.promptKey && candidates.every(({ id }) => scored.has(id));
+	if (hit) {
 		const cached = deps.cache.lastRecalledIds.flatMap((id) => {
 			const item = input.eligibleIds.has(id) ? deps.store.get(id) : undefined;
 			return item === undefined ? [] : [toRecalledOutput(item)];
@@ -74,8 +78,7 @@ export async function recallRelevantContext(
 		return formatRecalledContext(cached).length <= input.budgetCharacters ? cached : [];
 	}
 
-	const candidates = deps.store.getAll().filter(({ id }) => input.eligibleIds.has(id));
-	// An empty scoreable set and a request with no room are the request's, not the key's: no token.
+	// An empty scoreable set and a request with no room are the request's, not the key's: nothing recorded.
 	if (candidates.length === 0 || input.budgetCharacters <= 0) return [];
 
 	const request: ScoringRequest = {
@@ -89,7 +92,8 @@ export async function recallRelevantContext(
 	} catch (error) {
 		// The adapter writes the notice; this side only shows it and remembers the attempt.
 		deps.notifier.notifyOnce(error instanceof Error ? error.message : String(error));
-		deps.cache.lastPromptKey = token;
+		deps.cache.lastPromptKey = input.promptKey;
+		deps.cache.lastScoredIds = candidates.map(({ id }) => id);
 		deps.cache.lastRecalledIds = [];
 		return [];
 	}
@@ -103,7 +107,8 @@ export async function recallRelevantContext(
 	});
 	const kept = fittingPrefix(outputs, input.budgetCharacters);
 
-	deps.cache.lastPromptKey = token;
+	deps.cache.lastPromptKey = input.promptKey;
+	deps.cache.lastScoredIds = candidates.map(({ id }) => id);
 	deps.cache.lastRecalledIds = kept.map(({ id }) => id);
 	return kept;
 }

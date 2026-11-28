@@ -114,7 +114,7 @@ function harness(options: HarnessOptions = {}) {
 	const session = createSessionConfig();
 	const store = new InMemoryArchiveStore();
 	store.addBatch([item]);
-	const recallCache: RecallCache = { lastPromptKey: "", lastRecalledIds: [] };
+	const recallCache: RecallCache = { lastPromptKey: "", lastScoredIds: [], lastRecalledIds: [] };
 	const classify = vi.fn(options.classify ?? ((_model, classifyContext) => Promise.resolve(answered(classifyContext))));
 	const modelRegistry = {
 		findOfType: vi.fn(() => ("model" in options ? options.model : MODEL)),

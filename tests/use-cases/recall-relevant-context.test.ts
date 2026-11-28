@@ -88,7 +88,7 @@ function input(overrides: Partial<RecallRelevantContextInput> = {}): RecallRelev
 	};
 }
 
-const freshCache = (): RecallCache => ({ lastPromptKey: "", lastRecalledIds: [] });
+const freshCache = (): RecallCache => ({ lastPromptKey: "", lastScoredIds: [], lastRecalledIds: [] });
 
 /** What the use case recalls, as the ids it returns in block order. */
 async function recalledIds(
@@ -288,12 +288,16 @@ test("a success records the token and the kept ids in block order", async () => 
 		cache,
 	});
 
-	expect(cache.lastPromptKey).toBe(`2|1731|why did it fail?`);
+	expect(cache.lastPromptKey).toBe("1731|why did it fail?");
 	expect(cache.lastRecalledIds).toEqual([B.id, A.id]);
 });
 
 test("a cache hit reuses the ids with no second call and filters to what the store and eligibility still hold", async () => {
-	const cache: RecallCache = { lastPromptKey: `2|1731|why did it fail?`, lastRecalledIds: [A.id, B.id, C.id] };
+	const cache: RecallCache = {
+		lastPromptKey: "1731|why did it fail?",
+		lastScoredIds: [A.id, B.id, C.id],
+		lastRecalledIds: [A.id, B.id, C.id],
+	};
 	const { scorer, calls } = fakeScorer([{ id: A.id, probability: 0.9 }]);
 
 	const ids = await recalledIds(input({ eligibleIds: new Set([A.id, C.id]) }), {
@@ -324,13 +328,17 @@ test.each<[string, RelevanceScore[], number]>([
 	const entry = input({ budgetCharacters: budget });
 
 	expect(await recalledIds(entry, deps)).toEqual([]);
-	expect(cache).toEqual({ lastPromptKey: `2|1731|why did it fail?`, lastRecalledIds: [] });
+	expect(cache).toEqual({ lastPromptKey: "1731|why did it fail?", lastScoredIds: [A.id, B.id], lastRecalledIds: [] });
 	expect(await recalledIds(entry, deps)).toEqual([]);
 	expect(calls).toHaveLength(1);
 });
 
 test("a cache hit drops a cached id the branch no longer admits, though the store still holds it", async () => {
-	const cache: RecallCache = { lastPromptKey: `3|1731|why did it fail?`, lastRecalledIds: [A.id, B.id] };
+	const cache: RecallCache = {
+		lastPromptKey: "1731|why did it fail?",
+		lastScoredIds: [A.id, B.id, C.id],
+		lastRecalledIds: [A.id, B.id],
+	};
 	const { scorer, calls } = fakeScorer([{ id: A.id, probability: 0.9 }]);
 
 	const ids = await recalledIds(input({ eligibleIds: new Set([A.id, C.id]) }), {
@@ -345,7 +353,11 @@ test("a cache hit drops a cached id the branch no longer admits, though the stor
 });
 
 test("a cached block that no longer fits is dropped whole", async () => {
-	const cache: RecallCache = { lastPromptKey: `2|1731|why did it fail?`, lastRecalledIds: [A.id, B.id] };
+	const cache: RecallCache = {
+		lastPromptKey: "1731|why did it fail?",
+		lastScoredIds: [A.id, B.id, C.id],
+		lastRecalledIds: [A.id, B.id],
+	};
 	const { scorer } = fakeScorer([]);
 	const twoItems = formatRecalledContext([A, B]).length;
 
@@ -368,7 +380,7 @@ test("a rejection notifies once with the error's message, records the key with n
 
 	expect(ids).toEqual([]);
 	expect(messages).toEqual(["taiknr: recall did not score this prompt — boom."]);
-	expect(cache.lastPromptKey).toBe(`1|1731|why did it fail?`);
+	expect(cache.lastPromptKey).toBe("1731|why did it fail?");
 	expect(cache.lastRecalledIds).toEqual([]);
 });
 
@@ -430,7 +442,7 @@ test("a budget of zero asks nothing and records no key", async () => {
 });
 
 test("a store whose size changed under the same key scores again", async () => {
-	const cache: RecallCache = { lastPromptKey: `1|1731|why did it fail?`, lastRecalledIds: [A.id] };
+	const cache: RecallCache = { lastPromptKey: "1731|why did it fail?", lastScoredIds: [A.id], lastRecalledIds: [A.id] };
 	const { scorer, calls } = fakeScorer([
 		{ id: A.id, probability: 0.9 },
 		{ id: B.id, probability: 0.9 },

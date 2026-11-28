@@ -29,7 +29,7 @@ export default function taiknr(pi: ExtensionAPI): void {
 	const store = new InMemoryArchiveStore();
 	const argsByCallId = new Map<string, string>();
 	const originalContentByEntryId = new Map<string, unknown[]>();
-	const recallCache: RecallCache = { lastPromptKey: "", lastRecalledIds: [] };
+	const recallCache: RecallCache = { lastPromptKey: "", lastScoredIds: [], lastRecalledIds: [] };
 	const conversation = createConversationStateHolder();
 	const summary = createConversationSummaryState();
 	const payloadCache: PayloadCacheState = {
