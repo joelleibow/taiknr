@@ -6,7 +6,7 @@ import {
 	type TurnEndEvent,
 } from "@earendil-works/pi-coding-agent";
 import { expect, test } from "vitest";
-import type { ArchivedItem, ArchivedToolOutput } from "../../../src/domain/archived-output.js";
+import type { ArchivedItem } from "../../../src/domain/archived-output.js";
 import {
 	readArchiveBatchesFromBranch,
 	readEligibleArchivedIds,
