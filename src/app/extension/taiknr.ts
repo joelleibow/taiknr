@@ -6,12 +6,6 @@ import { registerBeforeProviderRequestHandler } from "../../infra/pi-event-handl
 import { registerContextHandler } from "../../infra/pi-event-handlers/context.js";
 import { registerConversationSummarySettledHandler } from "../../infra/pi-event-handlers/conversation-summary-settled.js";
 import { registerConversationSummaryShutdownHandler } from "../../infra/pi-event-handlers/conversation-summary-shutdown.js";
-import { registerInstrumentsCompactHandler } from "../../infra/pi-event-handlers/instruments-compact.js";
-import { registerInstrumentsRequestHandler } from "../../infra/pi-event-handlers/instruments-request.js";
-import { registerInstrumentsResponseHandler } from "../../infra/pi-event-handlers/instruments-response.js";
-import { registerInstrumentsSessionStartHandler } from "../../infra/pi-event-handlers/instruments-session-start.js";
-import { registerInstrumentsSettledHandler } from "../../infra/pi-event-handlers/instruments-settled.js";
-import { registerInstrumentsTreeHandler } from "../../infra/pi-event-handlers/instruments-tree.js";
 import { registerPayloadCacheCommitHandler } from "../../infra/pi-event-handlers/payload-cache-commit.js";
 import { registerSessionCompactHandler } from "../../infra/pi-event-handlers/session-compact.js";
 import { registerSessionStartHandler } from "../../infra/pi-event-handlers/session-start.js";
@@ -45,11 +39,8 @@ export default function taiknr(pi: ExtensionAPI): void {
 	// publishing registrar follows the registrar whose outcome it reads, because pi runs one event's
 	// handlers in registration order.
 	registerSessionStartHandler(pi, store, session);
-	registerInstrumentsSessionStartHandler(gatedPi, { config: session, store, holder });
 	registerSessionTreeHandler(gatedPi, store);
-	registerInstrumentsTreeHandler(gatedPi, holder);
 	registerSessionCompactHandler(gatedPi, store);
-	registerInstrumentsCompactHandler(gatedPi, holder);
 	registerToolCallHandler(gatedPi, argsByCallId);
 	registerTurnEndHandler(gatedPi, {
 		config: session,
@@ -65,9 +56,6 @@ export default function taiknr(pi: ExtensionAPI): void {
 	registerContextHandler(gatedPi, { config: session, store, recallCache, holder, payloadCache, summary });
 	registerBeforeProviderRequestHandler(gatedPi, payloadCache);
 	registerPayloadCacheCommitHandler(gatedPi, payloadCache);
-	registerInstrumentsRequestHandler(gatedPi, holder);
-	registerInstrumentsResponseHandler(gatedPi, holder, payloadCache);
-	registerInstrumentsSettledHandler(gatedPi, holder);
 	registerConversationSummarySettledHandler(gatedPi, { config: session, summary, holder });
 	registerConversationSummaryShutdownHandler(gatedPi, summary);
 }
