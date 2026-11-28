@@ -12,7 +12,7 @@ import { createGatedPi } from "../../../src/app/extension/handler-gate.js";
 import { createInstrumentsHolder } from "../../../src/app/extension/instruments-holder.js";
 import { createSessionConfig } from "../../../src/config/session-config.js";
 import { DEFAULT_TAIKNR_CONFIG, type TaiknrConfig } from "../../../src/config/taiknr-config.js";
-import type { ArchivedToolOutput } from "../../../src/domain/archived-output.js";
+import type { ArchivedItem } from "../../../src/domain/archived-output.js";
 import { formatRecalledContext } from "../../../src/domain/recall.js";
 import { tokenEstimate } from "../../../src/domain/token-estimate.js";
 import { createJeffersonBusAdapter } from "../../../src/infra/adapters/jefferson-bus-adapter.js";
@@ -72,11 +72,11 @@ const toolResult = (): TurnEndEvent["toolResults"][number] => ({
  * taiknr's stub edit — with a block length that is a whole number of tokens, so a budget a case
  * computes lands exactly on the block.
  */
-function appendArchivedItem(manager: SessionManager): ArchivedToolOutput {
+function appendArchivedItem(manager: SessionManager): ArchivedItem {
 	const id = manager.appendMessage(toolResult());
 	const base = { id, toolName: "bash", argsSummary: "", isError: false, stub: `[archived ${id}]` };
 	const pad = (4 - (formatRecalledContext([{ ...base, rawText: "" }]).length % 4)) % 4;
-	const item = { ...base, rawText: "x".repeat(pad) };
+	const item = { ...base, rawText: "x".repeat(pad), stubSize: 0, outputSize: 0, measured: false };
 	manager.appendCustomEntry(TAIKNR_SIDE_STORE_TYPE, [item]);
 	manager.appendContextEdit(id, { content: [{ type: "text", text: item.stub }] });
 	return item;

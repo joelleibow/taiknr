@@ -26,7 +26,17 @@ function harness() {
 	session.assign({ status: "ready", config: DEFAULT_TAIKNR_CONFIG });
 	const store = new InMemoryArchiveStore();
 	store.addBatch([
-		{ id: "one", toolName: "bash", argsSummary: "", isError: false, stub: "[archived one]", rawText: "x".repeat(400) },
+		{
+			id: "one",
+			toolName: "bash",
+			argsSummary: "",
+			isError: false,
+			stub: "[archived one]",
+			rawText: "x".repeat(400),
+			stubSize: 0,
+			outputSize: 0,
+			measured: false,
+		},
 	]);
 	const posts: Publication[] = [];
 	const holder = createInstrumentsHolder();

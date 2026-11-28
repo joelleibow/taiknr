@@ -3,14 +3,24 @@ import { expect, test, vi } from "vitest";
 import { createGatedPi } from "../../../src/app/extension/handler-gate.js";
 import { createSessionConfig } from "../../../src/config/session-config.js";
 import { DEFAULT_TAIKNR_CONFIG, TaiknrConfigError } from "../../../src/config/taiknr-config.js";
-import type { ArchivedToolOutput } from "../../../src/domain/archived-output.js";
+import type { ArchivedItem, ArchivedToolOutput } from "../../../src/domain/archived-output.js";
 import { InMemoryArchiveStore, TAIKNR_SIDE_STORE_TYPE } from "../../../src/infra/adapters/pi-archive-adapter.js";
 import { registerSessionTreeHandler } from "../../../src/infra/pi-event-handlers/session-tree.js";
 import { createContextStub, createFakePi } from "../../support/fake-pi.js";
 
-/** An archived item carrying just the id this file asserts on. */
-function item(id: string): ArchivedToolOutput {
-	return { id, toolName: "bash", argsSummary: "", isError: false, stub: `[archived ${id}]`, rawText: "x" };
+/** An archived item carrying just the id this file asserts on, and complete metrics. */
+function item(id: string): ArchivedItem {
+	return {
+		id,
+		toolName: "bash",
+		argsSummary: "",
+		isError: false,
+		stub: `[archived ${id}]`,
+		rawText: "x",
+		stubSize: 0,
+		outputSize: 0,
+		measured: false,
+	};
 }
 
 /** The handler wired as the composition root wires it: a real store, a real branch, the gate. */

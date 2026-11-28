@@ -19,7 +19,7 @@ import {
 	type TaiknrConfig,
 	TaiknrConfigError,
 } from "../../../src/config/taiknr-config.js";
-import type { ArchivedToolOutput } from "../../../src/domain/archived-output.js";
+import type { ArchivedItem, ArchivedToolOutput } from "../../../src/domain/archived-output.js";
 import { InMemoryArchiveStore, TAIKNR_SIDE_STORE_TYPE } from "../../../src/infra/adapters/pi-archive-adapter.js";
 import { registerSessionStartHandler } from "../../../src/infra/pi-event-handlers/session-start.js";
 import { createContextStub, createFakePi } from "../../support/fake-pi.js";
@@ -70,9 +70,19 @@ function register(session: SessionConfig, store = new InMemoryArchiveStore()) {
 	return fake;
 }
 
-/** An archived item carrying just the id this file asserts on. */
-function item(id: string): ArchivedToolOutput {
-	return { id, toolName: "bash", argsSummary: "", isError: false, stub: `[archived ${id}]`, rawText: "x" };
+/** An archived item carrying just the id this file asserts on, and complete metrics. */
+function item(id: string): ArchivedItem {
+	return {
+		id,
+		toolName: "bash",
+		argsSummary: "",
+		isError: false,
+		stub: `[archived ${id}]`,
+		rawText: "x",
+		stubSize: 0,
+		outputSize: 0,
+		measured: false,
+	};
 }
 
 /** A real branch carrying one side-store entry per batch handed to it. */

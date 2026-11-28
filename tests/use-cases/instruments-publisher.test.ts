@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import type { ArchivedToolOutput } from "../../src/domain/archived-output.js";
+import type { ArchivedItem } from "../../src/domain/archived-output.js";
 import type { Pair } from "../../src/domain/calibration.js";
 import { InMemoryArchiveStore } from "../../src/infra/adapters/pi-archive-adapter.js";
 import {
@@ -22,7 +22,7 @@ const READ = 1.5e-6;
 const WRITE = 18.75e-6;
 
 /** An archived item whose stub is `[archived <id>]` and whose raw text is `rawChars` characters. */
-function archived(id: string, rawChars: number): ArchivedToolOutput {
+function archived(id: string, rawChars: number): ArchivedItem {
 	return {
 		id,
 		toolName: "bash",
@@ -30,6 +30,9 @@ function archived(id: string, rawChars: number): ArchivedToolOutput {
 		isError: false,
 		stub: `[archived ${id}]`,
 		rawText: "x".repeat(rawChars),
+		stubSize: 0,
+		outputSize: 0,
+		measured: false,
 	};
 }
 
@@ -126,7 +129,7 @@ function recording() {
 	return { sink, posts, order, registrations: () => registrations };
 }
 
-function harness(options: { items?: ArchivedToolOutput[] } = {}) {
+function harness(options: { items?: ArchivedItem[] } = {}) {
 	const store = new InMemoryArchiveStore();
 	if (options.items !== undefined) store.addBatch(options.items);
 	const recorded = recording();

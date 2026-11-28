@@ -1,18 +1,35 @@
 import { type SessionBoundaryDraft, SessionManager } from "@earendil-works/pi-coding-agent";
 import { expect, test } from "vitest";
+import { createConversationStateHolder } from "../../../src/app/extension/conversation-state-holder.js";
 import { createGatedPi } from "../../../src/app/extension/handler-gate.js";
 import { createSessionConfig } from "../../../src/config/session-config.js";
 import { DEFAULT_TAIKNR_CONFIG } from "../../../src/config/taiknr-config.js";
-import type { ArchivedToolOutput } from "../../../src/domain/archived-output.js";
+import type { ArchivedItem } from "../../../src/domain/archived-output.js";
+import { stagePending } from "../../../src/domain/conversation-state.js";
 import { InMemoryArchiveStore, TAIKNR_SIDE_STORE_TYPE } from "../../../src/infra/adapters/pi-archive-adapter.js";
 import { registerAgentBeforeSettleHandler } from "../../../src/infra/pi-event-handlers/agent-before-settle.js";
 import { createContextStub, createFakePi } from "../../support/fake-pi.js";
 
 type ToolResultMessage = import("@earendil-works/pi-coding-agent").TurnEndEvent["toolResults"][number];
 
-/** An archived item whose stub this file knows. */
-function item(id: string, stub = `[archived ${id}]`): ArchivedToolOutput {
-	return { id, toolName: "bash", argsSummary: "", isError: false, stub, rawText: "x".repeat(600) };
+/** An archived item whose stub this file knows, and complete metrics. */
+function item(id: string, stub = `[archived ${id}]`): ArchivedItem {
+	return {
+		id,
+		toolName: "bash",
+		argsSummary: "",
+		isError: false,
+		stub,
+		rawText: "x".repeat(600),
+		stubSize: 0,
+		outputSize: 0,
+		measured: false,
+	};
+}
+
+/** The item the commit writes: the staged item stamped with the turn it committed at. */
+function stamped(id: string): ArchivedItem {
+	return { ...item(id), stubbedAtTurn: 0 };
 }
 
 /** A tool result carrying 600 characters of text. */
@@ -38,9 +55,10 @@ function harness() {
 	session.assign({ status: "ready", config: DEFAULT_TAIKNR_CONFIG });
 	const manager = SessionManager.inMemory();
 	const store = new InMemoryArchiveStore();
+	const conversation = createConversationStateHolder();
 	const deps = {
 		store,
-		pendingOutputs: [] as ArchivedToolOutput[],
+		conversation,
 		originalContentByEntryId: new Map<string, unknown[]>(),
 	};
 	registerAgentBeforeSettleHandler(createGatedPi(fake.pi, session), deps);
@@ -55,12 +73,17 @@ function harness() {
 	function stage(overrides: Partial<ToolResultMessage> = {}): string {
 		const result = toolResult(overrides);
 		const id = manager.appendMessage(result);
-		deps.pendingOutputs.push(item(id));
+		deps.conversation.update((current) => stagePending(current, [item(id)]));
 		deps.originalContentByEntryId.set(id, result.content);
 		return id;
 	}
 
-	return { deps, manager, session, store, settle, stage };
+	/** The pending items the state holds now. */
+	function pending(): ArchivedItem[] {
+		return conversation.current().pendingItems;
+	}
+
+	return { deps, manager, pending, session, store, settle, stage };
 }
 
 test("eligible items settle as side-store first, then their replacements, after another extension's draft", () => {
@@ -74,7 +97,11 @@ test("eligible items settle as side-store first, then their replacements, after 
 	expect(result).toEqual({
 		entries: [
 			other,
-			{ type: "custom", customType: TAIKNR_SIDE_STORE_TYPE, data: [item(firstId), item(secondId)] },
+			{
+				type: "custom",
+				customType: TAIKNR_SIDE_STORE_TYPE,
+				data: [stamped(firstId), stamped(secondId)],
+			},
 			{
 				type: "context_edit",
 				targetId: firstId,
@@ -88,7 +115,7 @@ test("eligible items settle as side-store first, then their replacements, after 
 		],
 	});
 	expect(test_.store.getAll().map(({ id }) => id)).toEqual([firstId, secondId]);
-	expect(test_.deps.pendingOutputs).toEqual([]);
+	expect(test_.pending()).toEqual([]);
 	expect(test_.deps.originalContentByEntryId.size).toBe(0);
 });
 
@@ -101,7 +128,7 @@ test("an item the branch no longer holds is dropped without a draft or a throw",
 	expect(() => test_.settle()).not.toThrow();
 
 	expect(test_.settle()).toBeUndefined();
-	expect(test_.deps.pendingOutputs).toEqual([]);
+	expect(test_.pending()).toEqual([]);
 	expect(test_.deps.originalContentByEntryId.has(goneId)).toBe(false);
 	expect(test_.store.getAll()).toEqual([]);
 });
@@ -114,7 +141,7 @@ test("an item whose target already carries a replacement edit is dropped, and th
 	const result = test_.settle();
 
 	expect(result).toBeUndefined();
-	expect(test_.deps.pendingOutputs).toEqual([]);
+	expect(test_.pending()).toEqual([]);
 	expect(test_.store.getAll()).toEqual([]);
 });
 
@@ -125,7 +152,7 @@ test("an item whose target carries a null replacement is dropped, so Pi's omissi
 
 	expect(test_.settle()).toBeUndefined();
 
-	expect(test_.deps.pendingOutputs).toEqual([]);
+	expect(test_.pending()).toEqual([]);
 	expect(test_.store.getAll()).toEqual([]);
 });
 
@@ -141,7 +168,7 @@ test("an item another extension edits at this boundary is dropped, and that draf
 	const result = test_.settle([other]);
 
 	expect(result).toBeUndefined();
-	expect(test_.deps.pendingOutputs).toEqual([]);
+	expect(test_.pending()).toEqual([]);
 	expect(test_.store.getAll()).toEqual([]);
 });
 
@@ -156,7 +183,7 @@ test("a settlement with nothing to commit drains nothing and keeps the store as 
 	const result = test_.settle();
 
 	expect(result).toBeUndefined();
-	expect(test_.deps.pendingOutputs).toEqual([]);
+	expect(test_.pending()).toEqual([]);
 	expect(test_.store.getAll()).toEqual([earlier]);
 	expect(test_.deps.originalContentByEntryId.has(id)).toBe(false);
 });
@@ -181,7 +208,7 @@ test("two items staged across two turns both commit at one settlement", () => {
 
 	const result = test_.settle();
 
-	const record = (result as { entries: SessionBoundaryDraft[] }).entries[0] as { data: ArchivedToolOutput[] };
+	const record = (result as { entries: SessionBoundaryDraft[] }).entries[0] as { data: ArchivedItem[] };
 	expect(record.data.map(({ id }) => id)).toEqual([firstId, secondId]);
 	expect(test_.store.getAll().map(({ id }) => id)).toEqual([firstId, secondId]);
 });
@@ -202,7 +229,7 @@ test("a session that ends with items pending commits nothing", () => {
 	test_.stage();
 
 	expect(test_.store.size()).toBe(0);
-	expect(test_.deps.pendingOutputs).toHaveLength(1);
+	expect(test_.pending()).toHaveLength(1);
 });
 
 test("nothing settles while taiknr is off, and settlement resumes when it is on", () => {
@@ -215,7 +242,7 @@ test("nothing settles while taiknr is off, and settlement resumes when it is on"
 	const secondId = test_.stage({ toolCallId: "call-2" });
 
 	expect(test_.settle()).toBeUndefined();
-	expect(test_.deps.pendingOutputs.map(({ id }) => id)).toEqual([secondId]);
+	expect(test_.pending().map(({ id }) => id)).toEqual([secondId]);
 	expect(test_.store.size()).toBe(1);
 
 	test_.session.setEnabled(true);

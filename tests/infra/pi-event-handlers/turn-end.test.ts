@@ -1,9 +1,10 @@
 import { SessionManager, type TurnEndEvent } from "@earendil-works/pi-coding-agent";
 import { expect, test } from "vitest";
+import { createConversationStateHolder } from "../../../src/app/extension/conversation-state-holder.js";
 import { createGatedPi } from "../../../src/app/extension/handler-gate.js";
 import { createSessionConfig } from "../../../src/config/session-config.js";
 import { DEFAULT_TAIKNR_CONFIG } from "../../../src/config/taiknr-config.js";
-import type { ArchivedToolOutput } from "../../../src/domain/archived-output.js";
+import type { ArchivedItem } from "../../../src/domain/archived-output.js";
 import { InMemoryArchiveStore } from "../../../src/infra/adapters/pi-archive-adapter.js";
 import { registerTurnEndHandler } from "../../../src/infra/pi-event-handlers/turn-end.js";
 import { createContextStub, createFakePi } from "../../support/fake-pi.js";
@@ -45,10 +46,11 @@ function harness(options: { minCharsToArchive?: number; ready?: boolean } = {}) 
 	const session = createSessionConfig();
 	const manager = SessionManager.inMemory();
 	const store = new InMemoryArchiveStore();
+	const conversation = createConversationStateHolder();
 	const deps = {
 		config: session,
 		argsByCallId: new Map<string, string>(),
-		pendingOutputs: [] as ArchivedToolOutput[],
+		conversation,
 		originalContentByEntryId: new Map<string, unknown[]>(),
 	};
 	registerTurnEndHandler(createGatedPi(fake.pi, session), deps);
@@ -90,7 +92,12 @@ function harness(options: { minCharsToArchive?: number; ready?: boolean } = {}) 
 		);
 	}
 
-	return { deps, manager, persist, session, store, turnEnd };
+	/** The pending items the state holds now. */
+	function pending(): ArchivedItem[] {
+		return conversation.current().pendingItems;
+	}
+
+	return { deps, manager, pending, persist, session, store, turnEnd };
 }
 
 test("a result at the threshold stages one item under the persisted entry id", () => {
@@ -100,9 +107,9 @@ test("a result at the threshold stages one item under the persisted entry id", (
 
 	test_.turnEnd([result]);
 
-	expect(test_.deps.pendingOutputs).toHaveLength(1);
-	expect(test_.deps.pendingOutputs[0].id).toBe(entryId);
-	expect(test_.deps.pendingOutputs[0].rawText).toBe("x".repeat(600));
+	expect(test_.pending()).toHaveLength(1);
+	expect(test_.pending()[0].id).toBe(entryId);
+	expect(test_.pending()[0].rawText).toBe("x".repeat(600));
 });
 
 test("a result one character below the threshold stages nothing and records no content", () => {
@@ -112,7 +119,7 @@ test("a result one character below the threshold stages nothing and records no c
 
 	test_.turnEnd([result]);
 
-	expect(test_.deps.pendingOutputs).toEqual([]);
+	expect(test_.pending()).toEqual([]);
 	expect(test_.deps.originalContentByEntryId.size).toBe(0);
 });
 
@@ -123,7 +130,7 @@ test("a completed turn stages what it persisted", () => {
 
 	test_.turnEnd([result], "completed");
 
-	expect(test_.deps.pendingOutputs).toHaveLength(1);
+	expect(test_.pending()).toHaveLength(1);
 });
 
 test("an aborted turn stages what it persisted", () => {
@@ -133,7 +140,7 @@ test("an aborted turn stages what it persisted", () => {
 
 	test_.turnEnd([result], "aborted");
 
-	expect(test_.deps.pendingOutputs).toHaveLength(1);
+	expect(test_.pending()).toHaveLength(1);
 });
 
 test("a failed turn stages what it persisted", () => {
@@ -143,7 +150,7 @@ test("a failed turn stages what it persisted", () => {
 
 	test_.turnEnd([result], "error");
 
-	expect(test_.deps.pendingOutputs).toHaveLength(1);
+	expect(test_.pending()).toHaveLength(1);
 });
 
 test("an image-only result stages nothing at a zero threshold", () => {
@@ -153,7 +160,7 @@ test("an image-only result stages nothing at a zero threshold", () => {
 
 	test_.turnEnd([result]);
 
-	expect(test_.deps.pendingOutputs).toEqual([]);
+	expect(test_.pending()).toEqual([]);
 });
 
 test("the recorded content is the last result carrying that call id", () => {
@@ -165,7 +172,7 @@ test("the recorded content is the last result carrying that call id", () => {
 
 	test_.turnEnd([small, big]);
 
-	expect(test_.deps.pendingOutputs.map(({ id }) => id)).toEqual([bigId]);
+	expect(test_.pending().map(({ id }) => id)).toEqual([bigId]);
 	expect(test_.deps.originalContentByEntryId.get(bigId)).toEqual(text(600));
 });
 
@@ -197,7 +204,7 @@ test("an unresolved config holder stages nothing", () => {
 
 	expect(test_.turnEnd([result])).toBeUndefined();
 
-	expect(test_.deps.pendingOutputs).toEqual([]);
+	expect(test_.pending()).toEqual([]);
 	expect(test_.deps.originalContentByEntryId.size).toBe(0);
 });
 
@@ -206,7 +213,7 @@ test("nothing stages while taiknr is off, earlier stubs stay stubbed, and stagin
 	const first = toolResult({ toolCallId: "call-1" });
 	const firstId = test_.persist(first);
 	test_.turnEnd([first]);
-	expect(test_.deps.pendingOutputs).toHaveLength(1);
+	expect(test_.pending()).toHaveLength(1);
 
 	test_.manager.appendContextEdit(firstId, { content: [{ type: "text", text: "stubbed" }] });
 	test_.session.setEnabled(false);
@@ -215,11 +222,11 @@ test("nothing stages while taiknr is off, earlier stubs stay stubbed, and stagin
 
 	test_.turnEnd([second]);
 
-	expect(test_.deps.pendingOutputs).toHaveLength(1);
+	expect(test_.pending()).toHaveLength(1);
 	expect(projectedToolResultText(test_.manager)).toBe("stubbed");
 
 	test_.session.setEnabled(true);
 	test_.turnEnd([second]);
 
-	expect(test_.deps.pendingOutputs).toHaveLength(2);
+	expect(test_.pending()).toHaveLength(2);
 });

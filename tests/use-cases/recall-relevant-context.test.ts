@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { type ArchivedToolOutput, excerptOf } from "../../src/domain/archived-output.js";
+import { type ArchivedItem, excerptOf } from "../../src/domain/archived-output.js";
 import { formatRecalledContext, type RelevanceScore } from "../../src/domain/recall.js";
 import type { ArchiveStore, FailureNotifier, RelevanceScorer, ScoringRequest } from "../../src/use-cases/ports.js";
 import {
@@ -9,8 +9,18 @@ import {
 } from "../../src/use-cases/recall-relevant-context.js";
 
 /** An archived item carrying just the fields the recall path reads. */
-function item(id: string, rawText = `raw of ${id}`): ArchivedToolOutput {
-	return { id, toolName: "bash", argsSummary: "", isError: false, stub: `[archived ${id}]`, rawText };
+function item(id: string, rawText = `raw of ${id}`): ArchivedItem {
+	return {
+		id,
+		toolName: "bash",
+		argsSummary: "",
+		isError: false,
+		stub: `[archived ${id}]`,
+		rawText,
+		stubSize: 0,
+		outputSize: 0,
+		measured: false,
+	};
 }
 
 const A = item("a1b2c3d4");
@@ -18,7 +28,7 @@ const B = item("bbbb2222");
 const C = item("cccc3333");
 
 /** A store over `items`, in the order given, with the port's write members inert. */
-function fakeStore(items: ArchivedToolOutput[]): ArchiveStore {
+function fakeStore(items: ArchivedItem[]): ArchiveStore {
 	const byId = new Map(items.map((archived) => [archived.id, archived]));
 	return {
 		size: () => byId.size,

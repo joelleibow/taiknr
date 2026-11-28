@@ -5,6 +5,7 @@ import { CONFIG_FILE_NAME, loadTaiknrConfig, TaiknrConfigError } from "../../con
 import { hydrateArchiveStore } from "../../use-cases/hydrate-archive-store.js";
 import type { ArchiveStore } from "../../use-cases/ports.js";
 import { readArchiveBatchesFromBranch } from "../adapters/pi-archive-adapter.js";
+import { createPiSizeEstimatorAdapter } from "../adapters/pi-size-estimator-adapter.js";
 
 /**
  * Resolve this session's config at `session_start` (design D5): build both paths from the event's
@@ -28,6 +29,10 @@ export function registerSessionStartHandler(pi: ExtensionAPI, store: ArchiveStor
 
 		// The archive is only current for a session that is on, and only after its config resolved.
 		if (!session.isActive()) return;
-		hydrateArchiveStore(readArchiveBatchesFromBranch(ctx.sessionManager.getBranch()), store);
+		hydrateArchiveStore(
+			readArchiveBatchesFromBranch(ctx.sessionManager.getBranch()),
+			store,
+			createPiSizeEstimatorAdapter(),
+		);
 	});
 }

@@ -10,7 +10,7 @@ import { createGatedPi } from "../../../src/app/extension/handler-gate.js";
 import { createInstrumentsHolder } from "../../../src/app/extension/instruments-holder.js";
 import { createSessionConfig } from "../../../src/config/session-config.js";
 import { DEFAULT_TAIKNR_CONFIG, type TaiknrConfig } from "../../../src/config/taiknr-config.js";
-import type { ArchivedToolOutput } from "../../../src/domain/archived-output.js";
+import type { ArchivedItem } from "../../../src/domain/archived-output.js";
 import { tokenEstimate } from "../../../src/domain/token-estimate.js";
 import { InMemoryArchiveStore, TAIKNR_SIDE_STORE_TYPE } from "../../../src/infra/adapters/pi-archive-adapter.js";
 import { registerContextHandler } from "../../../src/infra/pi-event-handlers/context.js";
@@ -58,7 +58,7 @@ const toolResult = (): TurnEndEvent["toolResults"][number] => ({
 });
 
 /** Append one archived item to the branch — its tool result, its side-store record and taiknr's stub. */
-function appendArchivedItem(manager: SessionManager): ArchivedToolOutput {
+function appendArchivedItem(manager: SessionManager): ArchivedItem {
 	const id = manager.appendMessage(toolResult());
 	const item = {
 		id,
@@ -67,6 +67,9 @@ function appendArchivedItem(manager: SessionManager): ArchivedToolOutput {
 		isError: false,
 		stub: `[archived ${id}]`,
 		rawText: "x".repeat(400),
+		stubSize: 0,
+		outputSize: 0,
+		measured: false,
 	};
 	manager.appendCustomEntry(TAIKNR_SIDE_STORE_TYPE, [item]);
 	manager.appendContextEdit(id, { content: [{ type: "text", text: item.stub }] });

@@ -1,6 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createSessionConfig } from "../../config/session-config.js";
-import type { ArchivedToolOutput } from "../../domain/archived-output.js";
 import { InMemoryArchiveStore } from "../../infra/adapters/pi-archive-adapter.js";
 import { registerAgentBeforeSettleHandler } from "../../infra/pi-event-handlers/agent-before-settle.js";
 import { registerBeforeProviderRequestHandler } from "../../infra/pi-event-handlers/before-provider-request.js";
@@ -21,6 +20,7 @@ import { registerToolCallHandler } from "../../infra/pi-event-handlers/tool-call
 import { registerTurnEndHandler } from "../../infra/pi-event-handlers/turn-end.js";
 import type { PayloadCacheState } from "../../use-cases/payload-cache.js";
 import type { RecallCache } from "../../use-cases/recall-relevant-context.js";
+import { createConversationStateHolder } from "./conversation-state-holder.js";
 import { createConversationSummaryState } from "./conversation-summary-state.js";
 import { createGatedPi } from "./handler-gate.js";
 import { createInstrumentsHolder } from "./instruments-holder.js";
@@ -34,9 +34,9 @@ export default function taiknr(pi: ExtensionAPI): void {
 	const gatedPi = createGatedPi(pi, session);
 	const store = new InMemoryArchiveStore();
 	const argsByCallId = new Map<string, string>();
-	const pendingOutputs: ArchivedToolOutput[] = [];
 	const originalContentByEntryId = new Map<string, unknown[]>();
 	const recallCache: RecallCache = { lastPromptKey: "", lastRecalledIds: [] };
+	const conversation = createConversationStateHolder();
 	const summary = createConversationSummaryState();
 	const payloadCache: PayloadCacheState = { recallBlock: null, carrier: null, nextCarrier: null, applied: null };
 	const holder = createInstrumentsHolder();
@@ -54,12 +54,12 @@ export default function taiknr(pi: ExtensionAPI): void {
 	registerTurnEndHandler(gatedPi, {
 		config: session,
 		argsByCallId,
-		pendingOutputs,
+		conversation,
 		originalContentByEntryId,
 	});
 	registerAgentBeforeSettleHandler(gatedPi, {
 		store,
-		pendingOutputs,
+		conversation,
 		originalContentByEntryId,
 	});
 	registerContextHandler(gatedPi, { config: session, store, recallCache, holder, payloadCache, summary });

@@ -1,4 +1,4 @@
-import type { ArchivedToolOutput } from "../domain/archived-output.js";
+import type { ArchivedItem, ArchivedToolOutput } from "../domain/archived-output.js";
 import type { CacheWarmingMode, WarmingPhase } from "../domain/cache-liveness.js";
 import type { ConversationState } from "../domain/conversation-state.js";
 import type { Rates } from "../domain/money-terms.js";
@@ -10,10 +10,10 @@ import type { Usage } from "../domain/usage.js";
 
 export interface ArchiveStore {
 	size(): number;
-	get(id: string): ArchivedToolOutput | undefined;
-	getAll(): ArchivedToolOutput[];
-	addBatch(items: ArchivedToolOutput[]): void;
-	replaceAll(items: ArchivedToolOutput[]): void;
+	get(id: string): ArchivedItem | undefined;
+	getAll(): ArchivedItem[];
+	addBatch(items: readonly ArchivedItem[]): void;
+	replaceAll(items: readonly ArchivedItem[]): void;
 	clear(): void;
 }
 

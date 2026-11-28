@@ -17,7 +17,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { CONFIG_FILE_NAME } from "../../../src/config/taiknr-config.js";
-import type { ArchivedToolOutput } from "../../../src/domain/archived-output.js";
+import { type ArchivedItem, type ArchivedToolOutput, asArchivedItem } from "../../../src/domain/archived-output.js";
 import { TAIKNR_SIDE_STORE_TYPE } from "../../../src/infra/adapters/pi-archive-adapter.js";
 import {
 	type ClassifierGuard,
@@ -127,7 +127,7 @@ test("a settled run stubs its large output, keeps the image and records the item
 	const batches = sideStoreBatches(session);
 	expect(batches).toHaveLength(1);
 	expect(batches[0]).toHaveLength(1);
-	expect(batches[0][0]).toEqual({
+	expect(batches[0][0]).toMatchObject({
 		id,
 		toolName: "big_out",
 		argsSummary: "{}",
@@ -135,6 +135,12 @@ test("a settled run stubs its large output, keeps the image and records the item
 		stub: STUB.replace("{id}", id),
 		rawText: BIG_TEXT,
 	});
+	// The metrics the figures read: pi's estimate of each size, unmeasured, stamped at the turn it committed at.
+	const stored = asArchivedItem(batches[0][0]) as ArchivedItem;
+	expect(stored.measured).toBe(false);
+	expect(stored.stubSize).toBeGreaterThanOrEqual(0);
+	expect(stored.outputSize).toBeGreaterThanOrEqual(0);
+	expect(stored.stubbedAtTurn).toBe(0);
 	expect(contextEdits(session)).toHaveLength(1);
 	expect(contextEdits(session)[0]).toMatchObject({
 		targetId: id,

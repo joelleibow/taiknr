@@ -4,7 +4,7 @@ import { createGatedPi } from "../../../src/app/extension/handler-gate.js";
 import { createInstrumentsHolder } from "../../../src/app/extension/instruments-holder.js";
 import { createSessionConfig } from "../../../src/config/session-config.js";
 import { DEFAULT_TAIKNR_CONFIG } from "../../../src/config/taiknr-config.js";
-import type { ArchivedToolOutput } from "../../../src/domain/archived-output.js";
+import type { ArchivedItem } from "../../../src/domain/archived-output.js";
 import { InMemoryArchiveStore } from "../../../src/infra/adapters/pi-archive-adapter.js";
 import { registerInstrumentsSettledHandler } from "../../../src/infra/pi-event-handlers/instruments-settled.js";
 import { createInstrumentsPublisher, type Publication } from "../../../src/use-cases/instruments-publisher.js";
@@ -21,7 +21,7 @@ const CONTEXT_KEYS = [
 	"uncalibrated",
 ];
 
-function archived(id: string, rawChars: number): ArchivedToolOutput {
+function archived(id: string, rawChars: number): ArchivedItem {
 	return {
 		id,
 		toolName: "bash",
@@ -29,13 +29,16 @@ function archived(id: string, rawChars: number): ArchivedToolOutput {
 		isError: false,
 		stub: `[archived ${id}]`,
 		rawText: "x".repeat(rawChars),
+		stubSize: 0,
+		outputSize: 0,
+		measured: false,
 	};
 }
 
 const message = (chars: number): Message =>
 	({ role: "user", content: "x".repeat(chars), timestamp: 1 }) as unknown as Message;
 
-function harness(items: ArchivedToolOutput[] = []) {
+function harness(items: ArchivedItem[] = []) {
 	const fake = createFakePi();
 	const session = createSessionConfig();
 	session.assign({ status: "ready", config: DEFAULT_TAIKNR_CONFIG });
