@@ -1,0 +1,487 @@
+import { expect, test } from "vitest";
+import { createConversationStateHolder } from "../../src/app/extension/conversation-state-holder.js";
+import type { ArchivedItem } from "../../src/domain/archived-output.js";
+import { modelKey } from "../../src/domain/cache-liveness.js";
+import { type ConversationState, emptyState } from "../../src/domain/conversation-state.js";
+import type { PathEntry } from "../../src/domain/path-entry.js";
+import type { PreviousRequest } from "../../src/domain/request-facts.js";
+import type { Usage } from "../../src/domain/usage.js";
+import { applyModelResponse } from "../../src/use-cases/apply-model-response.js";
+import type {
+	CacheWarming,
+	FailureNotifier,
+	ModelHandle,
+	Pricing,
+	PricingLookup,
+	SessionReader,
+} from "../../src/use-cases/ports.js";
+
+type AssistantEntry = Extract<PathEntry, { kind: "assistant" }>;
+
+/** The base four rates the scripted catalog lists, per million tokens. */
+const RATES = { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 };
+
+/** The handle the scripted catalog mints for the one model every case serves. */
+const MODEL = {} as ModelHandle;
+
+/** The provider and model every case's entries carry. */
+const PROVIDER = "anthropic";
+const MODEL_ID = "claude-opus-5-5";
+
+/** pi's own price for a usage at the scripted rates, which is what `costTotal` is set to below. */
+function priceOf(usage: Usage): number {
+	return (
+		(usage.input * RATES.input +
+			usage.output * RATES.output +
+			usage.cacheRead * RATES.cacheRead +
+			usage.cacheWrite * RATES.cacheWrite) /
+		1_000_000
+	);
+}
+
+/** A usage whose persisted cost is exactly its price, so every term's scale is 1. */
+function usageOf(counts: Omit<Usage, "costTotal">): Usage {
+	const usage: Usage = { ...counts, costTotal: 0 };
+	return { ...usage, costTotal: priceOf(usage) };
+}
+
+/** One assistant entry on the path, at the one provider and model every case serves. */
+function assistant(
+	id: string,
+	usage: Usage,
+	overrides: { stopReason?: string; timestampMs?: number; contextTokens?: number } = {},
+): AssistantEntry {
+	return {
+		kind: "assistant",
+		id,
+		timestampMs: overrides.timestampMs ?? 1_000,
+		omitted: false,
+		provider: PROVIDER,
+		model: MODEL_ID,
+		stopReason: overrides.stopReason ?? "stop",
+		contextTokens: overrides.contextTokens ?? 0,
+		usage,
+	};
+}
+
+/** A persisted tool result between two responses. */
+function toolResult(id: string, timestampMs = 1_500): PathEntry {
+	return { kind: "toolResult", id, timestampMs, omitted: false, hasNonTextBlock: false };
+}
+
+/** A cache refresh's entry, carrying the usage pi reported for it. */
+function cacheWarm(id: string, usage: Usage): PathEntry {
+	return { kind: "cacheWarm", id, usage };
+}
+
+/** An archived item with the metrics a case reads. */
+function item(id: string, overrides: Partial<ArchivedItem> = {}): ArchivedItem {
+	return {
+		id,
+		toolName: "big_out",
+		argsSummary: "{}",
+		isError: false,
+		stub: `[stub ${id}]`,
+		rawText: "x".repeat(100),
+		stubSize: 20,
+		outputSize: 1_500,
+		measured: false,
+		...overrides,
+	};
+}
+
+/** The previous-request group an applied response leaves behind, built from its assistant entry. */
+function previousOf(entry: AssistantEntry, overrides: Partial<PreviousRequest> = {}): PreviousRequest {
+	return {
+		entryId: entry.id,
+		provider: entry.provider,
+		model: entry.model,
+		timestampMs: entry.timestampMs,
+		usage: entry.usage,
+		valid: true,
+		heldBack: 0,
+		blockState: null,
+		recalledIds: [],
+		thinkingLevel: "off",
+		sigma: undefined,
+		...overrides,
+	};
+}
+
+/** A state with the fields a case sets and `emptyState()`'s for the rest. */
+function seeded(overrides: Partial<ConversationState>): ConversationState {
+	return { ...emptyState(), ...overrides };
+}
+
+/** A session reader over a fixed path. */
+function readerOf(path: readonly PathEntry[]): SessionReader {
+	return {
+		path: () => [...path],
+		newestAssistantEntryId: () => undefined,
+		latestPromptKey: () => undefined,
+		sideStoreBatches: () => [],
+	};
+}
+
+/** A scripted pricing port: one model's four rates, or a model the catalog does not list. */
+function scriptedPricing(resolved: boolean) {
+	const priced: Usage[] = [];
+	const finds: string[] = [];
+	const port: Pricing = {
+		find: (kind, provider, model): PricingLookup => {
+			finds.push(`${kind}:${provider}:${model}`);
+			return resolved ? { kind: "resolved", model: MODEL, rates: RATES, priced: true } : { kind: "unresolved" };
+		},
+		price: (usage): number => {
+			priced.push(usage);
+			return priceOf(usage);
+		},
+		rates: () => RATES,
+	};
+	return { port, priced, finds };
+}
+
+/** A cache-warming port with warming off: no lifetime, no delay, no decision to warm. */
+function noWarming(): CacheWarming {
+	return {
+		mode: () => "off",
+		replayable: () => false,
+		ttlMs: () => undefined,
+		delayMs: () => undefined,
+		maxIdleAgeMs: 0,
+		maxAgeMs: 0,
+		decide: () => ({ action: "stop", warmCost: 0 }),
+	};
+}
+
+/** A notifier that warns once per session, as the host's does: the first notice spends it. */
+function warningNotifier() {
+	const warnings: string[] = [];
+	const notifier: FailureNotifier = {
+		notifyOnce: (message) => {
+			if (warnings.length === 0) warnings.push(message);
+		},
+	};
+	return { notifier, warnings };
+}
+
+/** The state holder, the dependency object and the recording fakes one case drives. */
+function harness(
+	state: ConversationState,
+	options: { path?: readonly PathEntry[]; resolved?: boolean; warming?: CacheWarming } = {},
+) {
+	const conversation = createConversationStateHolder();
+	conversation.update(() => state);
+	const pricing = scriptedPricing(options.resolved ?? true);
+	const invalid = warningNotifier();
+	const unresolved = warningNotifier();
+	const deps = {
+		conversation,
+		sessionReader: readerOf(options.path ?? []),
+		cacheWarming: options.warming ?? noWarming(),
+		pricing: pricing.port,
+		invalidFact: invalid.notifier,
+		unresolvedModel: unresolved.notifier,
+	};
+	return { conversation, deps, pricing, invalid, unresolved };
+}
+
+test("a response carrying no usage is applied to nothing", () => {
+	const asking = assistant("r1", usageOf({ input: 1_000, output: 50, cacheRead: 0, cacheWrite: 0 }));
+	const answered = assistant("r2", { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costTotal: 0 });
+	const pending = item("a1", { outputSize: 2_300 });
+	const state = seeded({
+		turnOrdinal: 4,
+		previousRequest: previousOf(asking),
+		pendingItems: [pending],
+		requestRecalledIds: ["a1"],
+		estimatedTokens: 9_000,
+	});
+	const { conversation, deps, pricing } = harness(state, {
+		path: [
+			asking,
+			toolResult("a1"),
+			cacheWarm("w1", usageOf({ input: 0, output: 0, cacheRead: 2_000, cacheWrite: 0 })),
+			answered,
+		],
+	});
+
+	applyModelResponse({ entryId: "r2", items: [pending], eligibleIds: new Set(["a1"]), placement: null }, deps);
+
+	expect(conversation.current()).toEqual(state);
+	expect(pricing.priced).toEqual([]);
+	expect(pricing.finds).toEqual([]);
+});
+
+test("a refresh replaying the first valid response is priced against the σ that response gives", () => {
+	const asking = assistant("r1", usageOf({ input: 1_000, output: 50, cacheRead: 0, cacheWrite: 0 }));
+	const answered = assistant("r2", usageOf({ input: 0, output: 20, cacheRead: 3_000, cacheWrite: 1_550 }));
+	const pending = item("a1", { outputSize: 1_500, stubSize: 20 });
+	const state = seeded({ previousRequest: previousOf(asking) });
+	const { conversation, deps } = harness(state, {
+		path: [asking, cacheWarm("w1", usageOf({ input: 0, output: 0, cacheRead: 3_900, cacheWrite: 0 })), answered],
+	});
+
+	applyModelResponse({ entryId: "r2", items: [pending], eligibleIds: new Set(["a1"]), placement: null }, deps);
+
+	const next = conversation.current();
+	// σ for *x* is 3,000 + ½ × (4,550 − 3,000) = 3,775, below the refresh's 3,900 cache read, so the
+	// refresh bills in cacheRead: 1,480 withheld tokens at 0.3 per million. X bills in cacheWrite at
+	// 3.75 per million, and the refresh's own price is subtracted from its own term.
+	expect(next.sigma.get(modelKey(PROVIDER, MODEL_ID))).toBe(3_775);
+	expect(next.round.stubSavingDollars).toBeCloseTo(0.000444 + 0.00555, 9);
+});
+
+test("a refresh replaying the previous request is priced at its model with its held back tokens", () => {
+	const asking = assistant("r1", usageOf({ input: 1_000, output: 50, cacheRead: 0, cacheWrite: 0 }));
+	const answered = assistant("r2", usageOf({ input: 0, output: 20, cacheRead: 3_000, cacheWrite: 1_550 }));
+	// The σ map holds the same value *p* carries, so only the held back figure differs between the two.
+	const state = seeded({
+		previousRequest: previousOf(asking, { heldBack: 1_480, sigma: 3_000 }),
+		sigma: new Map([[modelKey(PROVIDER, MODEL_ID), 3_000]]),
+	});
+	const { conversation, deps } = harness(state, {
+		path: [
+			asking,
+			cacheWarm("w1", usageOf({ input: 0, output: 0, cacheRead: 3_900, cacheWrite: 0 })),
+			toolResult("t1"),
+			answered,
+		],
+	});
+
+	applyModelResponse({ entryId: "r2", items: [], eligibleIds: new Set(), placement: null }, deps);
+
+	// No carried item, so *H(x)* is 0 and X's term is 0. The refresh sits before the stretch's only
+	// message, so it replays *p*: 1,480 tokens at 0.3 per million, its own price subtracted.
+	expect(conversation.current().round.stubSavingDollars).toBeCloseTo(0.000444, 9);
+});
+
+test("a refresh recorded before a compaction is priced against the previous request's σ", () => {
+	const asking = assistant("r1", usageOf({ input: 1_000, output: 50, cacheRead: 0, cacheWrite: 0 }));
+	const answered = assistant("r2", usageOf({ input: 0, output: 20, cacheRead: 3_000, cacheWrite: 1_550 }));
+	const state = seeded({
+		previousRequest: previousOf(asking, { heldBack: 1_480, sigma: 3_000 }),
+	});
+	const { conversation, deps } = harness(state, {
+		path: [
+			asking,
+			cacheWarm("w1", usageOf({ input: 0, output: 0, cacheRead: 3_900, cacheWrite: 0 })),
+			toolResult("t1"),
+			answered,
+		],
+	});
+
+	applyModelResponse({ entryId: "r2", items: [], eligibleIds: new Set(), placement: null }, deps);
+
+	// The state's σ map is empty, so a refresh read against it would bill in cacheWrite at 3.75 per
+	// million; read against *p*'s σ of 3,000 it bills in cacheRead at 0.3 per million.
+	expect(conversation.current().round.stubSavingDollars).toBeCloseTo(0.000444, 9);
+});
+
+test("the previous request group carries the thinking level the request's facts set", () => {
+	const asking = assistant("r1", usageOf({ input: 1_000, output: 50, cacheRead: 0, cacheWrite: 0 }));
+	const answered = assistant("r2", usageOf({ input: 0, output: 20, cacheRead: 3_000, cacheWrite: 1_550 }));
+	const state = seeded({
+		previousRequest: previousOf(asking, { thinkingLevel: "off" }),
+		requestThinkingLevel: "high",
+	});
+	const { conversation, deps } = harness(state, { path: [asking, answered] });
+
+	applyModelResponse({ entryId: "r2", items: [], eligibleIds: new Set(), placement: null }, deps);
+
+	expect(conversation.current().previousRequest?.thinkingLevel).toBe("high");
+});
+
+/** The two responses cases 1–3 pair: an asking one and its answering one. */
+function gatePath() {
+	const asking = assistant("r1", usageOf({ input: 0, output: 50, cacheRead: 0, cacheWrite: 3_000 }));
+	const answered = assistant("r2", usageOf({ input: 0, output: 20, cacheRead: 3_000, cacheWrite: 1_550 }));
+	return { asking, answered };
+}
+
+test("the gate's size and write replace the pending item, constructed anew", () => {
+	const { asking, answered } = gatePath();
+	const pending = item("a1", { outputSize: 100, measured: false });
+	const state = seeded({ previousRequest: previousOf(asking), pendingItems: [pending] });
+	const { conversation, deps } = harness(state, { path: [asking, toolResult("a1"), answered] });
+
+	applyModelResponse({ entryId: "r2", items: [pending], eligibleIds: new Set(["a1"]), placement: null }, deps);
+
+	const measured = conversation.current().pendingItems[0];
+	expect(measured.outputSize).toBe(1_500);
+	expect(measured.measured).toBe(true);
+	expect(measured.cacheWriteCost).toBeCloseTo(0.005625, 9);
+});
+
+test("a pending item measured well above its estimate is still measured", () => {
+	const { asking, answered } = gatePath();
+	const pending = item("a1", { outputSize: 30_000, measured: false });
+	const state = seeded({ previousRequest: previousOf(asking), pendingItems: [pending] });
+	const { conversation, deps } = harness(state, { path: [asking, toolResult("a1"), answered] });
+
+	applyModelResponse({ entryId: "r2", items: [pending], eligibleIds: new Set(["a1"]), placement: null }, deps);
+
+	expect(conversation.current().pendingItems[0].outputSize).toBe(1_500);
+});
+
+test("two tool results between the responses leave the pending item unmeasured", () => {
+	const { asking, answered } = gatePath();
+	const pending = item("a1", { outputSize: 100, measured: false });
+	const state = seeded({ previousRequest: previousOf(asking), pendingItems: [pending] });
+	const { conversation, deps } = harness(state, {
+		path: [asking, toolResult("a1"), toolResult("a2"), answered],
+	});
+
+	applyModelResponse({ entryId: "r2", items: [pending], eligibleIds: new Set(["a1"]), placement: null }, deps);
+
+	const unchanged = conversation.current().pendingItems[0];
+	expect(unchanged.outputSize).toBe(100);
+	expect(unchanged.measured).toBe(false);
+	expect(unchanged.cacheWriteCost).toBeUndefined();
+});
+
+test("a lone tool result no pending item carries leaves every pending item as it stands", () => {
+	const { asking, answered } = gatePath();
+	const pending = item("a1", { outputSize: 100, measured: false });
+	const state = seeded({ previousRequest: previousOf(asking), pendingItems: [pending] });
+	const { conversation, deps } = harness(state, { path: [asking, toolResult("zz"), answered] });
+
+	applyModelResponse({ entryId: "r2", items: [pending], eligibleIds: new Set(["a1"]), placement: null }, deps);
+
+	expect(conversation.current().pendingItems[0]).toEqual(pending);
+});
+
+test("the response's facts come off the path by its id, not from the intake", () => {
+	const asking = assistant("r1", usageOf({ input: 0, output: 50, cacheRead: 0, cacheWrite: 3_000 }));
+	const answered = assistant("r2", usageOf({ input: 0, output: 20, cacheRead: 3_000, cacheWrite: 1_550 }));
+	const state = seeded({ previousRequest: previousOf(asking) });
+	const { conversation, deps } = harness(state, { path: [asking, answered] });
+
+	applyModelResponse({ entryId: "r2", items: [], eligibleIds: new Set(), placement: null }, deps);
+
+	const previous = conversation.current().previousRequest;
+	expect(previous?.entryId).toBe("r2");
+	expect(previous?.usage).toEqual(answered.usage);
+});
+
+test("a tool-calling response and the one after it are both applied", () => {
+	const asking = assistant("r1", usageOf({ input: 1_000, output: 50, cacheRead: 0, cacheWrite: 0 }));
+	const calling = assistant("r2", usageOf({ input: 0, output: 20, cacheRead: 1_000, cacheWrite: 0 }), {
+		stopReason: "toolUse",
+	});
+	const answering = assistant("r3", usageOf({ input: 0, output: 20, cacheRead: 1_020, cacheWrite: 0 }));
+	const carried = item("a1", { outputSize: 1_500, stubSize: 20 });
+	const state = seeded({ previousRequest: previousOf(asking) });
+	const { conversation, deps } = harness(state, { path: [asking, calling, toolResult("t1"), answering] });
+
+	applyModelResponse({ entryId: "r2", items: [carried], eligibleIds: new Set(["a1"]), placement: null }, deps);
+	applyModelResponse({ entryId: "r3", items: [carried], eligibleIds: new Set(["a1"]), placement: null }, deps);
+
+	const next = conversation.current();
+	expect(next.turnOrdinal).toBe(2);
+	expect(next.previousRequest?.entryId).toBe("r3");
+	// The carried item's 1,500 output less its 20 stub is held back once per applied response.
+	expect(next.round.heldBack).toBe(2_960);
+});
+
+test("an error response carrying usage is applied in full", () => {
+	const asking = assistant("r1", usageOf({ input: 1_000, output: 50, cacheRead: 0, cacheWrite: 0 }));
+	const errored = assistant(
+		"r2",
+		{ input: 500, output: 0, cacheRead: 0, cacheWrite: 0, costTotal: 0.001 },
+		{
+			stopReason: "error",
+		},
+	);
+	const pending = item("a1", { outputSize: 1_500, stubSize: 20 });
+	const state = seeded({ previousRequest: previousOf(asking) });
+	const { conversation, deps } = harness(state, { path: [asking, toolResult("a1"), errored] });
+
+	applyModelResponse({ entryId: "r2", items: [pending], eligibleIds: new Set(["a1"]), placement: null }, deps);
+
+	const next = conversation.current();
+	expect(next.turnOrdinal).toBe(1);
+	expect(next.round.heldBack).toBe(1_480);
+	expect(next.round.stubSavingDollars).toBeGreaterThan(0);
+	expect(next.previousRequest?.entryId).toBe("r2");
+	expect(next.previousRequest?.valid).toBe(false);
+});
+
+test("an unresolved model is reported once and its figures stay at zero", () => {
+	const asking = assistant("r1", usageOf({ input: 1_000, output: 50, cacheRead: 0, cacheWrite: 0 }));
+	const answered = assistant("r2", usageOf({ input: 0, output: 20, cacheRead: 3_000, cacheWrite: 1_550 }));
+	const pending = item("a1", { outputSize: 100, measured: false });
+	const state = seeded({ previousRequest: previousOf(asking), pendingItems: [pending] });
+	const { conversation, deps, unresolved } = harness(state, {
+		path: [asking, toolResult("a1"), answered],
+		resolved: false,
+	});
+
+	applyModelResponse({ entryId: "r2", items: [pending], eligibleIds: new Set(["a1"]), placement: null }, deps);
+
+	const next = conversation.current();
+	expect(next.round.stubSavingDollars).toBe(0);
+	expect(next.round.rewriteDollars).toBe(0);
+	expect(next.round.recallDollars).toBe(0);
+	expect(next.round.heldBack).toBe(80);
+	// The gate still measures: 4,550 − 1,000 − 50, priced at nothing because the model is unresolved.
+	expect(next.pendingItems[0].outputSize).toBe(3_500);
+	expect(next.pendingItems[0].cacheWriteCost).toBeUndefined();
+	expect(unresolved.warnings).toHaveLength(1);
+	expect(unresolved.warnings[0]).toContain(PROVIDER);
+	expect(unresolved.warnings[0]).toContain(MODEL_ID);
+
+	// A second unresolved response in the same session reports nothing further.
+	applyModelResponse({ entryId: "r2", items: next.pendingItems, eligibleIds: new Set(["a1"]), placement: null }, deps);
+	expect(unresolved.warnings).toHaveLength(1);
+});
+
+test("a usage count that is not a fact is refused and nothing is applied", () => {
+	const asking = assistant("r1", usageOf({ input: 1_000, output: 50, cacheRead: 0, cacheWrite: 0 }));
+	const answered = assistant("r2", { input: 0, output: 20, cacheRead: -1, cacheWrite: 0, costTotal: 0 });
+	const state = seeded({ previousRequest: previousOf(asking) });
+	const { conversation, deps, invalid } = harness(state, { path: [asking, answered] });
+
+	expect(() =>
+		applyModelResponse({ entryId: "r2", items: [], eligibleIds: new Set(), placement: null }, deps),
+	).not.toThrow();
+	expect(conversation.current()).toEqual(state);
+	expect(invalid.warnings).toHaveLength(1);
+	expect(invalid.warnings[0]).toContain("cacheRead");
+});
+
+test("a response whose entry is not on the path is applied to nothing", () => {
+	const asking = assistant("r1", usageOf({ input: 1_000, output: 50, cacheRead: 0, cacheWrite: 0 }));
+	const state = seeded({ previousRequest: previousOf(asking) });
+	const { conversation, deps } = harness(state, { path: [asking] });
+
+	applyModelResponse({ entryId: "gone", items: [], eligibleIds: new Set(), placement: null }, deps);
+
+	expect(conversation.current()).toEqual(state);
+});
+
+test("the miss is the request's estimate less the response's context tokens", () => {
+	const asking = assistant("r1", usageOf({ input: 1_000, output: 50, cacheRead: 0, cacheWrite: 0 }));
+	const answered = assistant("r2", usageOf({ input: 0, output: 20, cacheRead: 3_000, cacheWrite: 1_550 }), {
+		contextTokens: 4_200,
+	});
+	const state = seeded({ previousRequest: previousOf(asking), estimatedTokens: 5_000 });
+	const { conversation, deps } = harness(state, { path: [asking, answered] });
+
+	applyModelResponse({ entryId: "r2", items: [], eligibleIds: new Set(), placement: null }, deps);
+
+	expect(conversation.current().estimateMiss).toBe(800);
+});
+
+test("a request with no estimate records no miss", () => {
+	const asking = assistant("r1", usageOf({ input: 1_000, output: 50, cacheRead: 0, cacheWrite: 0 }));
+	const answered = assistant("r2", usageOf({ input: 0, output: 20, cacheRead: 3_000, cacheWrite: 1_550 }), {
+		contextTokens: 4_200,
+	});
+	const state = seeded({ previousRequest: previousOf(asking) });
+	const { conversation, deps } = harness(state, { path: [asking, answered] });
+
+	applyModelResponse({ entryId: "r2", items: [], eligibleIds: new Set(), placement: null }, deps);
+
+	expect(conversation.current().estimateMiss).toBeUndefined();
+});

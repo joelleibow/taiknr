@@ -147,12 +147,21 @@ function contextIsRecreated(between: readonly PathEntry[]): boolean {
 	);
 }
 
+/**
+ * The phase *x*'s warming runs in: idle when a user or custom message opens the run after *a(x)*,
+ * streaming when nothing does. The port's decision is asked at this phase, so its one home is here.
+ */
+export function warmingPhase(between: readonly PathEntry[]): WarmingPhase {
+	const trigger = triggerOf(between, anchorOf(between));
+	return trigger !== undefined && (trigger.kind === "user" || trigger.kind === "customMessage") ? "idle" : "streaming";
+}
+
 /** Design §4.4a's one rule: the six conditions, *k*, the lifetime, the rescue and the two livenesses. */
 export function liveness(input: LivenessInput): Liveness {
 	const anchor = anchorOf(input.between);
 	const trigger = triggerOf(input.between, anchor);
 	const opensRun = trigger !== undefined && (trigger.kind === "user" || trigger.kind === "customMessage");
-	const phase: WarmingPhase = opensRun ? "idle" : "streaming";
+	const phase = warmingPhase(input.between);
 	const gapMs =
 		trigger !== undefined && "timestampMs" in trigger && input.previous !== undefined
 			? trigger.timestampMs - input.previous.timestampMs
