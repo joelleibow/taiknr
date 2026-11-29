@@ -510,25 +510,40 @@ test("a request with no estimate records no miss", () => {
 	expect(conversation.current().estimateMiss).toBeUndefined();
 });
 
-test("a compaction before the previous request stops the warmer's credit", () => {
+/**
+ * The two warming cases' one state: *p* asked with 10,000 tokens cached and nothing withheld, a user
+ * message opened the run 299,000 ms after *p* — four idle refreshes at $0.01 — and *x* read 9,000
+ * tokens with one carried item. The entries the path holds before *p* decide whether the warmer ran.
+ */
+function warmingCase(before: readonly PathEntry[]): number {
 	const asking = assistant("r1", usageOf({ input: 0, output: 20, cacheRead: 10_000, cacheWrite: 0 }));
 	const opened: PathEntry = { kind: "user", id: "u2", timestampMs: 300_000, omitted: false };
 	const answered = assistant("r2", usageOf({ input: 100, output: 20, cacheRead: 9_000, cacheWrite: 0 }), {
 		timestampMs: 400_000,
 	});
-	// A compaction sits before *p*, so pi's projection re-creates its summary on every later request
-	// and the taiknr-less warmer stopped at each settle: no refresh was spared, so no credit is taken.
-	const compactionEntry: PathEntry = { kind: "compaction", id: "k1", firstKeptEntryId: "r1" };
 	const carried = item("a1", { outputSize: 1_500, stubSize: 20 });
 	const state = seeded({ previousRequest: previousOf(asking) });
 	const { conversation, deps } = harness(state, {
-		path: [compactionEntry, asking, opened, answered],
+		path: [...before, asking, opened, answered],
 		warming: idleWarming(),
 	});
 
 	applyModelResponse({ entryId: "r2", items: [carried], eligibleIds: new Set(["a1"]), placement: null }, deps);
 
-	expect(conversation.current().round.rewriteDollars).toBeLessThanOrEqual(0);
+	return conversation.current().round.rewriteDollars;
+}
+
+test("a compaction before the previous request stops the warmer's credit", () => {
+	// A compaction sits before *p*, so pi's projection re-creates its summary on every later request
+	// and the taiknr-less warmer stopped at each settle: no refresh was spared, so no credit is taken.
+	const compactionEntry: PathEntry = { kind: "compaction", id: "k1", firstKeptEntryId: "r1" };
+
+	expect(warmingCase([compactionEntry])).toBe(0);
+});
+
+test("the same run with no compaction takes the warmer's credit", () => {
+	// Four idle refreshes at $0.01, and *x* wrote nothing to charge for: the credit is the whole term.
+	expect(warmingCase([])).toBeCloseTo(0.04, 9);
 });
 
 /**
