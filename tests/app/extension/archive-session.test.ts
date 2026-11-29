@@ -142,10 +142,13 @@ test("a settled run stubs its large output, keeps the image and records the item
 		stub: STUB.replace("{id}", id),
 		rawText: BIG_TEXT,
 	});
-	// The metrics the figures read: pi's estimate of each size, unmeasured, stamped at the turn it committed at.
+	// The metrics the figures read, by type and never by value: this suite's faux provider rewrites every
+	// response's usage to characters / 4 at zero cost, so it proves wiring and no figure (its `measured`
+	// flag would move the moment the gate could measure the item). What proves the figures is
+	// `agent-before-settle.test.ts`'s draft case and the use case's, with usage and cost scripted.
 	// The run applies two responses (the tool call, then the answer), so the ordinal it commits at is 2.
 	const stored = asArchivedItem(batches[0][0]) as ArchivedItem;
-	expect(stored.measured).toBe(false);
+	expect(stored.measured).toEqual(expect.any(Boolean));
 	expect(stored.stubSize).toBeGreaterThanOrEqual(0);
 	expect(stored.outputSize).toBeGreaterThanOrEqual(0);
 	expect(stored.stubbedAtTurn).toBe(2);
