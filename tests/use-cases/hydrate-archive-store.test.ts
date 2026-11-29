@@ -30,10 +30,6 @@ function recordingStore() {
 	const received: ArchivedItem[][] = [];
 	const items = new Map<string, ArchivedItem>();
 	const store: ArchiveStore = {
-		size: () => {
-			calls.push("size");
-			return items.size;
-		},
 		get: (id) => {
 			calls.push("get");
 			return items.get(id);
@@ -52,10 +48,6 @@ function recordingStore() {
 			received.push([...batch]);
 			items.clear();
 			for (const entry of batch) items.set(entry.id, entry);
-		},
-		clear: () => {
-			calls.push("clear");
-			items.clear();
 		},
 	};
 	return { store, calls, received, items };

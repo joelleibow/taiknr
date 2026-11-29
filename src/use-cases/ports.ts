@@ -9,12 +9,10 @@ import type { ThinkingLevel } from "../domain/thinking-level.js";
 import type { Usage } from "../domain/usage.js";
 
 export interface ArchiveStore {
-	size(): number;
 	get(id: string): ArchivedItem | undefined;
 	getAll(): ArchivedItem[];
 	addBatch(items: readonly ArchivedItem[]): void;
 	replaceAll(items: readonly ArchivedItem[]): void;
-	clear(): void;
 }
 
 /** One archived item as the classifier receives it: its id, its stub and the first 600 units of its raw text. */

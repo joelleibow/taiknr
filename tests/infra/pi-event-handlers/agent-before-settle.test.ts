@@ -228,7 +228,7 @@ test("a session that ends with items pending commits nothing", () => {
 	const test_ = harness();
 	test_.stage();
 
-	expect(test_.store.size()).toBe(0);
+	expect(test_.store.getAll()).toHaveLength(0);
 	expect(test_.pending()).toHaveLength(1);
 });
 
@@ -243,7 +243,7 @@ test("nothing settles while taiknr is off, and settlement resumes when it is on"
 
 	expect(test_.settle()).toBeUndefined();
 	expect(test_.pending().map(({ id }) => id)).toEqual([secondId]);
-	expect(test_.store.size()).toBe(1);
+	expect(test_.store.getAll()).toHaveLength(1);
 
 	test_.session.setEnabled(true);
 	test_.settle();

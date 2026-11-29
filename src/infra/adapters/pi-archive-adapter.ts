@@ -13,10 +13,6 @@ export const TAIKNR_SIDE_STORE_TYPE = "taiknr-side-store";
 export class InMemoryArchiveStore implements ArchiveStore {
 	private readonly items = new Map<string, ArchivedItem>();
 
-	size(): number {
-		return this.items.size;
-	}
-
 	get(id: string): ArchivedItem | undefined {
 		return this.items.get(id);
 	}
@@ -32,10 +28,6 @@ export class InMemoryArchiveStore implements ArchiveStore {
 	replaceAll(items: readonly ArchivedItem[]): void {
 		this.items.clear();
 		this.addBatch(items);
-	}
-
-	clear(): void {
-		this.items.clear();
 	}
 }
 

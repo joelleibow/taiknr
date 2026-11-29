@@ -71,7 +71,7 @@ test("navigating to a branch that diverges before them empties the archive", () 
 	test_.archive([item("aaaa1111")]);
 	test_.archive([item("bbbb2222")]);
 	test_.tree();
-	expect(test_.store.size()).toBe(2);
+	expect(test_.store.getAll()).toHaveLength(2);
 
 	test_.manager.branch(anchorId);
 	test_.tree();

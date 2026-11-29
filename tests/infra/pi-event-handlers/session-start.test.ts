@@ -373,7 +373,7 @@ test("hydration appends no session entry and prints nothing", () => {
 
 	startSession(fake, createContextStub({ cwd: workDirectory, trusted: false, branch: manager.getBranch() }));
 
-	expect(store.size()).toBe(1);
+	expect(store.getAll()).toHaveLength(1);
 	expect(manager.getEntries().length).toBe(entriesBefore);
 	for (const spy of spies) expect(spy).not.toHaveBeenCalled();
 });

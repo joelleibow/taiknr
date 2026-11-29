@@ -53,7 +53,7 @@ export interface Liveness {
 	gapMs: number;
 }
 
-/** The separator the pair key uses, moved here from `calibration.ts`'s `pairKey` before it goes. */
+/** σ's key for a model: its provider and its name, so two providers' models with one name never share. */
 export function modelKey(provider: string, model: string): string {
 	return `${provider}\u0000${model}`;
 }

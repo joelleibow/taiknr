@@ -31,12 +31,10 @@ const C = item("cccc3333");
 function fakeStore(items: ArchivedItem[]): ArchiveStore {
 	const byId = new Map(items.map((archived) => [archived.id, archived]));
 	return {
-		size: () => byId.size,
 		get: (id) => byId.get(id),
 		getAll: () => [...byId.values()],
 		addBatch: () => {},
 		replaceAll: () => {},
-		clear: () => {},
 	};
 }
 
