@@ -17,6 +17,7 @@ import {
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { CONFIG_FILE_NAME } from "../../../src/config/taiknr-config.js";
 import { type ArchivedItem, type ArchivedToolOutput, asArchivedItem } from "../../../src/domain/archived-output.js";
+import { isValidRoundRecord, TAIKNR_ROUND_RECORD_TYPE } from "../../../src/domain/conversation-record.js";
 import { TAIKNR_SIDE_STORE_TYPE } from "../../../src/infra/adapters/pi-archive-adapter.js";
 import {
 	type ClassifierGuard,
@@ -98,6 +99,13 @@ function projectedToolResult(session: AgentSession) {
 	return message?.role === "toolResult" ? message : undefined;
 }
 
+/** The round records the branch carries, in branch order. */
+function roundRecords(session: AgentSession): unknown[] {
+	return session.sessionManager
+		.getBranch()
+		.flatMap((entry) => (entry.type === "custom" && entry.customType === TAIKNR_ROUND_RECORD_TYPE ? [entry.data] : []));
+}
+
 /** The id Pi gave the branch's latest tool result. */
 function latestToolResultEntryId(session: AgentSession): string {
 	const entry = session.sessionManager
@@ -147,6 +155,21 @@ test("a settled run stubs its large output, keeps the image and records the item
 		replacement: { content: [{ type: "text", text: STUB.replace("{id}", id) }, IMAGE] },
 	});
 	expect(projectedToolResult(session)?.content).toEqual([{ type: "text", text: STUB.replace("{id}", id) }, IMAGE]);
+});
+
+test("a settled run in a session with no display installed appends exactly one round record", async () => {
+	const { errors, faux, session } = await sessionHarness({ workDirectory, agentDirectory });
+	queueToolRun(faux);
+
+	await session.prompt("run it");
+
+	expect(errors).toEqual([]);
+	// The publishing registrars have no display to push to, so the record's own append is the only
+	// thing the settled run leaves behind for a later push to read.
+	const records = roundRecords(session);
+	expect(records).toHaveLength(1);
+	expect(isValidRoundRecord(records[0])).toBe(true);
+	expect(records[0]).toMatchObject({ path: { turnOrdinal: 2 } });
 });
 
 test("a /tree onto a branch before the settlement projects the whole original output again", async () => {
