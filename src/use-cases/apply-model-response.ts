@@ -131,8 +131,12 @@ export function applyModelResponse(intake: ResponseIntake, deps: ApplyModelRespo
 		const measuredId = measuredEntryId(stretch);
 		const pending = measuredId === undefined ? undefined : state.pendingItems.find((item) => item.id === measuredId);
 		const size = gatePasses(gateInput) ? measuredSize(gateInput) : undefined;
+		// A model with no price cannot price the write, and design §5 records no w_i for it: 0 would be
+		// a measured write worth nothing for the item's whole life, and by Joel's ruling it is never redone.
 		const write =
-			size === undefined ? undefined : measuredWrite({ ...gateInput, price, scale: scaleOf(x.usage, price) });
+			size === undefined || resolved === undefined
+				? undefined
+				: measuredWrite({ ...gateInput, price, scale: scaleOf(x.usage, price) });
 
 		// The warming answers, at the model that served *x*, and the decision at the phase the entries give.
 		// An unresolved model has no lifetime and no replay, so nothing can be credited for it, but the

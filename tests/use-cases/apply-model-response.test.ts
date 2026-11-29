@@ -571,3 +571,21 @@ test("a custom message between the responses does not move the block", () => {
 	// round, so the block is still the same one *p* carried and bills in cacheRead.
 	expect(recallCase([customMessage()])).toBeCloseTo(-0.0003, 9);
 });
+
+test("an unresolved model measures the size and records no write", () => {
+	const { asking, answered } = gatePath();
+	const pending = item("a1", { outputSize: 100, measured: false });
+	const state = seeded({ previousRequest: previousOf(asking), pendingItems: [pending] });
+	const { conversation, deps } = harness(state, {
+		path: [asking, toolResult("a1"), answered],
+		resolved: false,
+	});
+
+	applyModelResponse({ entryId: "r2", items: [pending], eligibleIds: new Set(["a1"]), placement: null }, deps);
+
+	// The write predicate holds, but a model with no price cannot price its write, and design §5
+	// records no w_i for it: 0 would be a measured write worth nothing for the item's whole life.
+	const measured = conversation.current().pendingItems[0];
+	expect(measured.outputSize).toBe(1_500);
+	expect(measured.cacheWriteCost).toBeUndefined();
+});
