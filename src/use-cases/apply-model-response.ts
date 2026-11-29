@@ -100,6 +100,16 @@ export function applyModelResponse(intake: ResponseIntake, deps: ApplyModelRespo
 	// Step (a): a response carrying no usage is applied to nothing, and the previous-request group stands.
 	if (!carriesUsage(x.usage)) return;
 
+	// The model pi priced *x* with depends on nothing in the state, so it is read before the one update
+	// and the once-per-session notice stays outside the updater, which is a pure transition.
+	const lookup = deps.pricing.find("chat", x.provider, x.model);
+	const resolved = lookup.kind === "resolved" ? lookup : undefined;
+	if (resolved === undefined) {
+		deps.unresolvedModel.notifyOnce(`taiknr could not price a response. provider=${x.provider} model=${x.model}`);
+	}
+	const price = (usage: Usage): number => (resolved === undefined ? 0 : deps.pricing.price(usage, resolved.model));
+	const rates = resolved === undefined ? undefined : deps.pricing.rates(resolved.model);
+
 	deps.conversation.update((state) => {
 		const previous = state.previousRequest;
 		const stretch = between(path, previous, x);
@@ -115,14 +125,6 @@ export function applyModelResponse(intake: ResponseIntake, deps: ApplyModelRespo
 			xRecalledIds: state.requestRecalledIds,
 			pRecalledIds: previous?.recalledIds ?? [],
 		});
-
-		const lookup = deps.pricing.find("chat", x.provider, x.model);
-		const resolved = lookup.kind === "resolved" ? lookup : undefined;
-		if (resolved === undefined) {
-			deps.unresolvedModel.notifyOnce(`taiknr could not price a response. provider=${x.provider} model=${x.model}`);
-		}
-		const price = (usage: Usage): number => (resolved === undefined ? 0 : deps.pricing.price(usage, resolved.model));
-		const rates = resolved === undefined ? undefined : deps.pricing.rates(resolved.model);
 
 		// The measurement gate's size and write, against the previous-request group as it stood.
 		const gateInput = {
