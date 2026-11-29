@@ -84,7 +84,7 @@ test("session answers with the report, as one notify call on the info channel", 
 		"context: 0 tokens, 0.0%",
 		"sizes measured / estimated: 0 / 0",
 		"average turns a stub stays in use: 0.0",
-		"If this session were taiknr-less it would of totalled $0.0000. That's right, despite taiknr's decision model usage (and maybe conversation summaries) costing $0.0000, the additional costs proved valuable by saving $0.0000.",
+		"If this session were taiknr-less it would of totalled $0.0000. That's right, despite taiknr's decision model usage (and maybe even conversation summaries) costing $0.0000, the additional costs proved valuable by saving $0.0000.",
 		"Estimated total costs include estimates for 0 requests, 0 did not include the cost.",
 	]);
 });
@@ -126,6 +126,6 @@ test("a negative saving renders Joel's sentence word for word, with the sign aft
 	await run("session");
 
 	expect(notified[0]?.message).toContain(
-		"If this session were taiknr-less it would of totalled $-0.5000. That's right, despite taiknr's decision model usage (and maybe conversation summaries) costing $0.0000, the additional costs proved valuable by saving $-0.5000.",
+		"If this session were taiknr-less it would of totalled $-0.5000. That's right, despite taiknr's decision model usage (and maybe even conversation summaries) costing $0.0000, the additional costs proved valuable by saving $-0.5000.",
 	);
 });

@@ -49,7 +49,7 @@ function renderReport(report: SessionReport): string {
 		`context: ${count(f.contextTokens)} tokens, ${oneDecimal(f.contextPercent)}%`,
 		`sizes measured / estimated: ${count(f.sizesMeasured)} / ${count(f.sizesEstimated)}`,
 		`average turns a stub stays in use: ${oneDecimal(f.stubActiveTurns)}`,
-		`If this session were taiknr-less it would of totalled ${dollars(taiknrLess)}. That's right, despite taiknr's decision model usage (and maybe conversation summaries) costing ${dollars(f.spendDollars)}, the additional costs proved valuable by saving ${dollars(saved)}.`,
+		`If this session were taiknr-less it would of totalled ${dollars(taiknrLess)}. That's right, despite taiknr's decision model usage (and maybe even conversation summaries) costing ${dollars(f.spendDollars)}, the additional costs proved valuable by saving ${dollars(saved)}.`,
 		`Estimated total costs include estimates for ${count(report.estimatedCalls)} requests, ${count(report.notPricedCalls)} did not include the cost.`,
 	].join("\n");
 }
