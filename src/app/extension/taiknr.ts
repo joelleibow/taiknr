@@ -7,6 +7,7 @@ import { registerContextHandler } from "../../infra/pi-event-handlers/context.js
 import { registerConversationSummarySettledHandler } from "../../infra/pi-event-handlers/conversation-summary-settled.js";
 import { registerConversationSummaryShutdownHandler } from "../../infra/pi-event-handlers/conversation-summary-shutdown.js";
 import { registerPayloadCacheCommitHandler } from "../../infra/pi-event-handlers/payload-cache-commit.js";
+import { registerRoundOpenHandler } from "../../infra/pi-event-handlers/round-open.js";
 import { registerSessionCompactHandler } from "../../infra/pi-event-handlers/session-compact.js";
 import { registerSessionStartHandler } from "../../infra/pi-event-handlers/session-start.js";
 import { registerSessionTreeHandler } from "../../infra/pi-event-handlers/session-tree.js";
@@ -61,6 +62,7 @@ export default function taiknr(pi: ExtensionAPI): void {
 		conversation,
 		originalContentByEntryId,
 	});
+	registerRoundOpenHandler(gatedPi, { conversation, summary });
 	registerContextHandler(gatedPi, { config: session, store, recallCache, holder, payloadCache, summary });
 	registerBeforeProviderRequestHandler(gatedPi, payloadCache);
 	registerPayloadCacheCommitHandler(gatedPi, payloadCache);
