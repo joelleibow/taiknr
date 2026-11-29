@@ -6,6 +6,11 @@ import { registerBeforeProviderRequestHandler } from "../../infra/pi-event-handl
 import { registerContextHandler } from "../../infra/pi-event-handlers/context.js";
 import { registerConversationSummarySettledHandler } from "../../infra/pi-event-handlers/conversation-summary-settled.js";
 import { registerConversationSummaryShutdownHandler } from "../../infra/pi-event-handlers/conversation-summary-shutdown.js";
+import { registerFiguresCompactHandler } from "../../infra/pi-event-handlers/figures-compact.js";
+import { registerFiguresRequestHandler } from "../../infra/pi-event-handlers/figures-request.js";
+import { registerFiguresSettledHandler } from "../../infra/pi-event-handlers/figures-settled.js";
+import { registerFiguresTreeHandler } from "../../infra/pi-event-handlers/figures-tree.js";
+import { registerFiguresTurnHandler } from "../../infra/pi-event-handlers/figures-turn.js";
 import { registerPayloadCacheCommitHandler } from "../../infra/pi-event-handlers/payload-cache-commit.js";
 import { registerRoundOpenHandler } from "../../infra/pi-event-handlers/round-open.js";
 import { registerRoundRecordSettledHandler } from "../../infra/pi-event-handlers/round-record-settled.js";
@@ -49,7 +54,9 @@ export default function taiknr(pi: ExtensionAPI): void {
 	// handlers in registration order.
 	registerSessionStartHandler(pi, store, session, conversation, summary);
 	registerSessionTreeHandler(gatedPi, store, conversation, summary);
+	registerFiguresTreeHandler(gatedPi, { displays, conversation, store });
 	registerSessionCompactHandler(gatedPi, store, conversation);
+	registerFiguresCompactHandler(gatedPi, { displays, conversation, store });
 	registerToolCallHandler(gatedPi, argsByCallId);
 	registerTurnEndHandler(gatedPi, {
 		config: session,
@@ -58,6 +65,7 @@ export default function taiknr(pi: ExtensionAPI): void {
 		originalContentByEntryId,
 	});
 	registerTurnEndFactsHandler(gatedPi, { conversation, store, payloadCache });
+	registerFiguresTurnHandler(gatedPi, { displays, conversation, store });
 	registerAgentBeforeSettleHandler(gatedPi, {
 		store,
 		conversation,
@@ -73,9 +81,11 @@ export default function taiknr(pi: ExtensionAPI): void {
 		payloadCache,
 		summary,
 	});
+	registerFiguresRequestHandler(gatedPi, { displays, conversation, store });
 	registerBeforeProviderRequestHandler(gatedPi, payloadCache);
 	registerPayloadCacheCommitHandler(gatedPi, payloadCache);
 	registerConversationSummarySettledHandler(gatedPi, { config: session, summary, conversation });
 	registerRoundRecordSettledHandler(gatedPi, { conversation });
+	registerFiguresSettledHandler(gatedPi, { displays, conversation, store });
 	registerConversationSummaryShutdownHandler(gatedPi, summary);
 }
