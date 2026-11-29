@@ -1,11 +1,13 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type ContextWithSystemEvent, SessionManager } from "@earendil-works/pi-coding-agent";
+import { type ContextWithSystemEvent, type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import taiknr from "../../../src/app/extension/taiknr.js";
 import { CONFIG_FILE_NAME } from "../../../src/config/taiknr-config.js";
-import { createContextStub, createFakePi } from "../../support/fake-pi.js";
+import { TAIKNR_ROUND_RECORD_TYPE } from "../../../src/domain/conversation-record.js";
+import { TAIKNR_SIDE_STORE_TYPE } from "../../../src/infra/adapters/pi-archive-adapter.js";
+import { createContextStub, createFakePi, type FakePi } from "../../support/fake-pi.js";
 import {
 	createSummarizerFake,
 	SUMMARIZER_TEST_MODEL,
@@ -63,7 +65,10 @@ function prompt(text: string, timestamp = 1000) {
 	return { role: "user" as const, content: [{ type: "text" as const, text }], timestamp };
 }
 
-/** The branch the factory's handlers read: one archived item and one assistant message, no user prompt. */
+/**
+ * The branch the factory's handlers read: one carried archived item and one assistant message, no user
+ * prompt. The item's two sizes are what its held-back figure is measured from.
+ */
 function branchOf() {
 	const manager = SessionManager.inMemory();
 	const id = manager.appendMessage({
@@ -83,13 +88,13 @@ function branchOf() {
 			stub,
 			rawText: "x",
 			isError: false,
-			stubSize: 0,
-			outputSize: 0,
+			stubSize: 40,
+			outputSize: 1000,
 			measured: false,
 		},
 	]);
 	manager.appendContextEdit(id, { content: [{ type: "text", text: stub }] });
-	manager.appendMessage({
+	const assistantId = manager.appendMessage({
 		role: "assistant",
 		content: [{ type: "text", text: "done" }],
 		api: "openai-completions",
@@ -106,7 +111,7 @@ function branchOf() {
 		stopReason: "stop",
 		timestamp: 0,
 	});
-	return manager.getBranch();
+	return { branch: manager.getBranch(), assistantId };
 }
 
 /**
@@ -123,13 +128,27 @@ function drive() {
 		requests.push(JSON.stringify(context));
 		return Promise.resolve(answered(context));
 	});
+	const { branch, assistantId } = branchOf();
 	const ctx = createContextStub({
 		cwd: workDirectory,
 		trusted: false,
-		branch: branchOf(),
+		branch,
 		contextWindow: 200_000,
 		modelRegistry: { ...summarizer.modelRegistry, findOfType: vi.fn(() => MODEL), classify },
 	});
+	// A pair's order is read off these two effects: the entries a handler appends, and what it posts
+	// on the bus, each recorded as it happens.
+	const order: string[] = [];
+	const appendEntry = fake.pi.appendEntry.bind(fake.pi);
+	fake.pi.appendEntry = (customType: string, data?: unknown) => {
+		order.push(`append:${customType}`);
+		appendEntry(customType, data);
+	};
+	const emit = fake.pi.events.emit.bind(fake.pi.events);
+	fake.pi.events.emit = (channel: string, data: unknown) => {
+		order.push(`emit:${(data as { field?: string }).field ?? channel}`);
+		emit(channel, data);
+	};
 	taiknr(fake.pi);
 
 	const dispatch = async (event: string, payload: unknown) => {
@@ -138,7 +157,7 @@ function drive() {
 		}
 	};
 
-	return { fake, summarizer, signals, requests, classify, dispatch };
+	return { fake, summarizer, signals, requests, classify, dispatch, branch, assistantId, order, ctx };
 }
 
 test("round-open cancels the summary in flight before the scorer reads the request", async () => {
@@ -155,4 +174,154 @@ test("round-open cancels the summary in flight before the scorer reads the reque
 	expect(signals).toEqual([true]);
 	expect(requests).toHaveLength(1);
 	expect(requests[0]).not.toContain(SUMMARY_HEADING);
+});
+
+/** The updates the bus carried after a marker. */
+function updatesSince(fake: FakePi, from: number): { field: string; value: unknown }[] {
+	return fake.emitted
+		.slice(from)
+		.flatMap(({ channel, data }) =>
+			channel === "jefferson:update" ? [data as { field: string; value: unknown }] : [],
+		);
+}
+
+/** The last value one field was posted at since a marker, or `undefined` when it was never posted. */
+function lastPosted(fake: FakePi, field: string, from: number): unknown {
+	return updatesSince(fake, from)
+		.filter((update) => update.field === field)
+		.at(-1)?.value;
+}
+
+/** The archive's item count as the figures post it: the measured and the estimated census summed. */
+function postedItems(fake: FakePi, from: number): number {
+	return Number(lastPosted(fake, "sizesMeasured", from) ?? 0) + Number(lastPosted(fake, "sizesEstimated", from) ?? 0);
+}
+
+/** The three branch entries one carried item needs, so a re-hydration finds it again. */
+function carriedItemEntries(id: string, parentId: string | null): SessionEntry[] {
+	const base = (entryId: string, parent: string | null) => ({
+		id: entryId,
+		parentId: parent,
+		timestamp: "2026-01-01T00:00:00.000Z",
+	});
+	return [
+		{
+			...base(id, parentId),
+			type: "message",
+			message: {
+				role: "toolResult",
+				toolCallId: `call-${id}`,
+				toolName: "bash",
+				content: [{ type: "text", text: "out" }],
+				isError: false,
+				timestamp: 0,
+			},
+		} as SessionEntry,
+		{
+			...base(`edit-${id}`, id),
+			type: "context_edit",
+			targetId: id,
+			replacement: { content: [{ type: "text", text: `[archived ${id}]` }] },
+		} as unknown as SessionEntry,
+		{
+			...base(`store-${id}`, `edit-${id}`),
+			type: "custom",
+			customType: TAIKNR_SIDE_STORE_TYPE,
+			data: [
+				{
+					id,
+					toolName: "bash",
+					argsSummary: "",
+					stub: `[archived ${id}]`,
+					rawText: "x",
+					isError: false,
+					stubSize: 40,
+					outputSize: 1000,
+					measured: false,
+				},
+			],
+		} as unknown as SessionEntry,
+	];
+}
+
+test("figures-turn's push carries the response the facts bridge has just applied", async () => {
+	const { fake, dispatch, assistantId } = drive();
+	await dispatch("session_start", { type: "session_start", reason: "startup" });
+	const from = fake.emitted.length;
+
+	await dispatch("turn_end", {
+		type: "turn_end",
+		turnIndex: 0,
+		message: { role: "assistant", content: [{ type: "text", text: "done" }] },
+		toolResults: [],
+		messageEntryId: assistantId,
+		toolResultEntryIds: [],
+	});
+
+	// The carried item's 1000 tokens less its 40-token stub: only the applied response adds it up.
+	expect(lastPosted(fake, "tokensHeldBack", from)).toBe(960);
+	expect(lastPosted(fake, "tokensHeldBackTurn", from)).toBe(960);
+});
+
+test("figures-settled's push follows the round record that settled the run", async () => {
+	const { dispatch, order } = drive();
+	await dispatch("session_start", { type: "session_start", reason: "startup" });
+	const from = order.length;
+
+	await dispatch("agent_settled", { type: "agent_settled", aborted: false });
+
+	const settled = order.slice(from);
+	expect(settled).toContain(`append:${TAIKNR_ROUND_RECORD_TYPE}`);
+	expect(settled.filter((step) => step === "emit:contextTokens")).toHaveLength(1);
+	expect(settled.indexOf("emit:contextTokens")).toBeGreaterThan(settled.indexOf(`append:${TAIKNR_ROUND_RECORD_TYPE}`));
+});
+
+test("figures-compact's push reads the store the restore has just re-hydrated", async () => {
+	const { fake, dispatch, branch } = drive();
+	const opening = fake.emitted.length;
+	await dispatch("session_start", { type: "session_start", reason: "startup" });
+	expect(postedItems(fake, opening)).toBe(1);
+
+	// A second archived item reaches the branch between the session's start and the compaction.
+	const leaf = branch.at(-1)?.id ?? null;
+	branch.push(...carriedItemEntries("item-2", leaf));
+	const from = fake.emitted.length;
+
+	await dispatch("session_compact", { type: "session_compact", reason: "threshold" });
+
+	expect(postedItems(fake, from)).toBe(2);
+	expect(lastPosted(fake, "sizesEstimated", from)).toBe(2);
+});
+
+test("figures-tree's push reads the store the restore has just re-hydrated", async () => {
+	const { fake, dispatch, branch } = drive();
+	const opening = fake.emitted.length;
+	await dispatch("session_start", { type: "session_start", reason: "startup" });
+	// The branch the session started on carries one archived item, and it is in the store.
+	expect(postedItems(fake, opening)).toBe(1);
+
+	// The jump lands on a branch that never carried the item: the result, its edit and its store entry.
+	branch.splice(
+		0,
+		branch.length,
+		...branch.filter((entry) => entry.type === "message" && entry.message.role === "assistant"),
+	);
+	const from = fake.emitted.length;
+
+	await dispatch("session_tree", { type: "session_tree", reason: "navigate" });
+
+	expect(postedItems(fake, from)).toBe(0);
+});
+
+test("figures-request's push follows the scoring that context.ts reports", async () => {
+	const { dispatch, order } = drive();
+	await dispatch("session_start", { type: "session_start", reason: "startup" });
+	const from = order.length;
+
+	await dispatch("context_with_system", { type: "context_with_system", messages: [prompt("why?")] });
+
+	const request = order.slice(from);
+	expect(request).toContain("emit:recallRunning");
+	expect(request.filter((step) => step === "emit:contextTokens")).toHaveLength(1);
+	expect(request.indexOf("emit:contextTokens")).toBeGreaterThan(request.indexOf("emit:recallRunning"));
 });
