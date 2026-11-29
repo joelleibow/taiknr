@@ -18,8 +18,8 @@ import type { PayloadCacheState } from "../../use-cases/payload-cache.js";
 import type { RecallCache } from "../../use-cases/recall-relevant-context.js";
 import { createConversationStateHolder } from "./conversation-state-holder.js";
 import { createConversationSummaryState } from "./conversation-summary-state.js";
+import { createDisplayHolder } from "./display-holder.js";
 import { createGatedPi } from "./handler-gate.js";
-import { createInstrumentsHolder } from "./instruments-holder.js";
 
 /**
  * Taiknr Pi extension entry point.
@@ -41,7 +41,7 @@ export default function taiknr(pi: ExtensionAPI): void {
 		applied: null,
 		responsePlacement: null,
 	};
-	const holder = createInstrumentsHolder();
+	const displays = createDisplayHolder();
 
 	// Handlers stay thin Pi event bridges; adapters translate Pi DTOs to domain contracts. Each
 	// publishing registrar follows the registrar whose outcome it reads, because pi runs one event's
@@ -63,7 +63,15 @@ export default function taiknr(pi: ExtensionAPI): void {
 		originalContentByEntryId,
 	});
 	registerRoundOpenHandler(gatedPi, { conversation, summary });
-	registerContextHandler(gatedPi, { config: session, store, recallCache, holder, payloadCache, summary });
+	registerContextHandler(gatedPi, {
+		config: session,
+		store,
+		recallCache,
+		conversation,
+		displays,
+		payloadCache,
+		summary,
+	});
 	registerBeforeProviderRequestHandler(gatedPi, payloadCache);
 	registerPayloadCacheCommitHandler(gatedPi, payloadCache);
 	registerConversationSummarySettledHandler(gatedPi, { config: session, summary, conversation });

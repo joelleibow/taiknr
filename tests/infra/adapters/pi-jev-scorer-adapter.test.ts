@@ -4,8 +4,10 @@ import { join } from "node:path";
 import { type ExtensionContext, ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { afterEach, expect, test, vi } from "vitest";
 import { DEFAULT_TAIKNR_CONFIG, type TaiknrConfig } from "../../../src/config/taiknr-config.js";
+import type { RequestFacts, ScoringEnd } from "../../../src/domain/request-facts.js";
 import { type JevScoringChunk, packChunks, taskText } from "../../../src/infra/adapters/jev-scoring-request.js";
 import { createPiJevScorerAdapter } from "../../../src/infra/adapters/pi-jev-scorer-adapter.js";
+import { createPiSizeEstimatorAdapter } from "../../../src/infra/adapters/pi-size-estimator-adapter.js";
 import type { ScoringItem, ScoringRequest } from "../../../src/use-cases/ports.js";
 import {
 	installClassifierGuard,
@@ -39,17 +41,25 @@ interface Classification {
 
 type CallOptions = { signal?: AbortSignal; timeoutMs?: number; maxRetries?: number };
 
-/** A classifier observer that records its calls in the order they arrive. */
+/** The metrics port, recording its calls in the order they arrive and each end's payload. */
 function observer() {
 	const calls: string[] = [];
+	const ends: ScoringEnd[] = [];
+	const facts: RequestFacts[] = [];
 	return {
 		calls,
+		ends,
+		facts,
 		observer: {
 			started(itemCount: number) {
 				calls.push(`started ${itemCount}`);
 			},
-			finished(spend: { costTotal: number } | undefined) {
-				calls.push(`finished ${spend?.costTotal}`);
+			ended(end: ScoringEnd) {
+				calls.push(`ended ${end.costDollars}`);
+				ends.push(end);
+			},
+			requestFacts(next: RequestFacts) {
+				facts.push(next);
 			},
 		},
 	};
@@ -220,7 +230,7 @@ test("a request that needs several chunks merges by id and observes once with th
 
 	expect(calls).toHaveLength(4);
 	expect(scores?.map(({ id }) => id)).toEqual(request.items.map(({ id }) => id));
-	expect(recorded.calls).toEqual(["started 4", "finished 0.004"]);
+	expect(recorded.calls).toEqual(["started 4", "ended 0.004"]);
 });
 
 test("every asked id appears once after the merge", async () => {
@@ -252,7 +262,7 @@ test("one chunk's error aborts its hanging siblings, shows that notice and obser
 
 	expect(message).toBe(notice("boom", "defaultDecisionModelProvider"));
 	expect(calls).toHaveLength(3);
-	expect(recorded.calls).toEqual(["started 3", "finished undefined"]);
+	expect(recorded.calls).toEqual(["started 3", "ended 0"]);
 });
 
 test("a caller cancel returns nothing, no notice and no partial merge", async () => {
@@ -273,7 +283,7 @@ test("a caller cancel returns nothing, no notice and no partial merge", async ()
 	controller.abort();
 
 	expect(await scoring).toBeUndefined();
-	expect(recorded.calls).toEqual(["started 2", "finished undefined"]);
+	expect(recorded.calls).toEqual(["started 2", "ended 0"]);
 });
 
 test("a chunk not started at the deadline is never sent and shows the deadline's notice", async () => {
@@ -419,7 +429,7 @@ test("the observation starts with the request's count and ends with the summed c
 
 	await createPiJevScorerAdapter(ctx, CONFIG, recorded.observer).score(request);
 
-	expect(recorded.calls).toEqual(["started 2", "finished 0.003"]);
+	expect(recorded.calls).toEqual(["started 2", "ended 0.003"]);
 });
 
 test.each([
@@ -434,7 +444,91 @@ test.each([
 		.score(REQUEST)
 		.catch(() => undefined);
 
-	expect(recorded.calls).toEqual(["started 2", "finished undefined"]);
+	expect(recorded.calls).toEqual(["started 2", "ended 0"]);
+});
+
+test("a throw from inside the awaited region still ends the observation", async () => {
+	const { ctx } = scorerContext({
+		classify: async () => {
+			throw new Error("the transport blew up");
+		},
+	});
+	const recorded = observer();
+
+	await expect(createPiJevScorerAdapter(ctx, CONFIG, recorded.observer).score(REQUEST)).rejects.toThrow(
+		"the transport blew up",
+	);
+
+	expect(recorded.calls).toEqual(["started 2", "ended 0"]);
+});
+
+test("a chunk answered stop with no usage is an unreported call carrying its sent size", async () => {
+	const { ctx, calls } = scorerContext({
+		classify: async (chunk) => ({ stopReason: "stop", answers: answersFor(Object.keys(chunk.questions), 0.5) }),
+	});
+	const recorded = observer();
+
+	await createPiJevScorerAdapter(ctx, CONFIG, recorded.observer).score(REQUEST);
+
+	const estimator = createPiSizeEstimatorAdapter();
+	expect(recorded.ends[0].unreportedCalls).toEqual([
+		{
+			sentSize: estimator.estimate(JSON.stringify(calls[0].chunk)),
+			provider: CONFIG.defaultDecisionModelProvider,
+			model: CONFIG.defaultDecisionModel,
+			kind: "classifier",
+		},
+	]);
+});
+
+test("a chunk whose result carries an all-zero usage is an unreported call", async () => {
+	const { ctx, calls } = scorerContext({
+		classify: async (chunk) => ({
+			stopReason: "stop",
+			answers: answersFor(Object.keys(chunk.questions), 0.5),
+			usage: { cost: { total: 0 } },
+		}),
+	});
+	const recorded = observer();
+
+	await createPiJevScorerAdapter(ctx, CONFIG, recorded.observer).score(REQUEST);
+
+	const estimator = createPiSizeEstimatorAdapter();
+	expect(recorded.ends[0].unreportedCalls).toEqual([
+		{
+			sentSize: estimator.estimate(JSON.stringify(calls[0].chunk)),
+			provider: CONFIG.defaultDecisionModelProvider,
+			model: CONFIG.defaultDecisionModel,
+			kind: "classifier",
+		},
+	]);
+	expect(recorded.ends[0].costDollars).toBe(0);
+});
+
+test("a chunk aborted under the guard's hang and the caller's cancel is an unreported call", async () => {
+	installClassifierGuard("hang");
+	const controller = new AbortController();
+	const ctx = { modelRegistry: await testRegistry(), signal: controller.signal } as unknown as ExtensionContext;
+	const config = {
+		...DEFAULT_TAIKNR_CONFIG,
+		defaultDecisionModelProvider: TEST_CLASSIFIER_PROVIDER,
+		defaultDecisionModel: TEST_CLASSIFIER_MODEL,
+	};
+	const recorded = observer();
+	const scoring = createPiJevScorerAdapter(ctx, config, recorded.observer).score({ ...REQUEST, items: [ITEMS[0]] });
+	controller.abort();
+
+	expect(await scoring).toBeUndefined();
+	const estimator = createPiSizeEstimatorAdapter();
+	const chunk = packChunks(taskText(REQUEST.promptText, undefined), [ITEMS[0]]).chunks[0];
+	expect(recorded.ends[0].unreportedCalls).toEqual([
+		{
+			sentSize: estimator.estimate(JSON.stringify(chunk)),
+			provider: TEST_CLASSIFIER_PROVIDER,
+			model: TEST_CLASSIFIER_MODEL,
+			kind: "classifier",
+		},
+	]);
 });
 
 test("a catalog miss observes nothing and makes no call", async () => {
@@ -555,7 +649,7 @@ test("the guard's per-call script lets one chunk of several fail through the rea
 
 	expect(message).toContain("did not score this prompt");
 	expect(guard.requests).toHaveLength(3);
-	expect(recorded.calls).toEqual(["started 3", "finished undefined"]);
+	expect(recorded.calls).toEqual(["started 3", "ended 0"]);
 });
 
 test("at most eight chunks are in flight, and the ninth starts only when one settles", async () => {

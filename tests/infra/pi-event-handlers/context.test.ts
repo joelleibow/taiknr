@@ -9,19 +9,16 @@ import {
 import { expect, test, vi } from "vitest";
 import { createConversationStateHolder } from "../../../src/app/extension/conversation-state-holder.js";
 import { createConversationSummaryState } from "../../../src/app/extension/conversation-summary-state.js";
+import { createDisplayHolder } from "../../../src/app/extension/display-holder.js";
 import { createGatedPi } from "../../../src/app/extension/handler-gate.js";
-import { createInstrumentsHolder } from "../../../src/app/extension/instruments-holder.js";
 import { createSessionConfig } from "../../../src/config/session-config.js";
 import { DEFAULT_TAIKNR_CONFIG, type TaiknrConfig } from "../../../src/config/taiknr-config.js";
 import type { ArchivedItem } from "../../../src/domain/archived-output.js";
 import { formatRecalledContext } from "../../../src/domain/recall.js";
-import { tokenEstimate } from "../../../src/domain/token-estimate.js";
-import { createJeffersonBusAdapter } from "../../../src/infra/adapters/jefferson-bus-adapter.js";
 import { taskText } from "../../../src/infra/adapters/jev-scoring-request.js";
 import { InMemoryArchiveStore, TAIKNR_SIDE_STORE_TYPE } from "../../../src/infra/adapters/pi-archive-adapter.js";
 import { registerContextHandler } from "../../../src/infra/pi-event-handlers/context.js";
 import { registerConversationSummarySettledHandler } from "../../../src/infra/pi-event-handlers/conversation-summary-settled.js";
-import { createInstrumentsPublisher, type Publication } from "../../../src/use-cases/instruments-publisher.js";
 import type { PayloadCacheState } from "../../../src/use-cases/payload-cache.js";
 import type { RecallCache } from "../../../src/use-cases/recall-relevant-context.js";
 import { createContextStub, createFakePi } from "../../support/fake-pi.js";
@@ -92,6 +89,11 @@ function answered(context: unknown, probability = 0.9) {
 	};
 }
 
+/** An answer below the decision threshold, so recall selects nothing. */
+function answeredLow(context: unknown) {
+	return answered(context, 0.1).answers;
+}
+
 interface HarnessOptions {
 	config?: Partial<TaiknrConfig>;
 	settings?: Parameters<typeof SettingsManager.inMemory>[0];
@@ -121,7 +123,14 @@ function harness(options: HarnessOptions = {}) {
 		findOfType: vi.fn(() => ("model" in options ? options.model : MODEL)),
 		classify,
 	};
-	const holder = createInstrumentsHolder();
+	const displays = createDisplayHolder();
+	const indicators: { running: boolean; ids: number }[] = [];
+	displays.install({
+		pushFigures() {},
+		pushIndicator: (indicator) => {
+			indicators.push(indicator);
+		},
+	});
 	const conversation = createConversationStateHolder();
 	const summary = createConversationSummaryState();
 	const summarizer = options.summarizer ?? createSummarizerFake();
@@ -136,7 +145,8 @@ function harness(options: HarnessOptions = {}) {
 		config: session,
 		store,
 		recallCache,
-		holder,
+		conversation,
+		displays,
 		payloadCache,
 		summary,
 	});
@@ -146,14 +156,17 @@ function harness(options: HarnessOptions = {}) {
 	/** A context for one event, recording any notice it receives. */
 	const context = (
 		notices: string[] = [],
-		contextWindow = "contextWindow" in options ? options.contextWindow : 200_000,
+		contextWindow: number | null | undefined = "contextWindow" in options ? options.contextWindow : 200_000,
+		tokens: number | null = null,
 	) =>
 		createContextStub({
 			cwd: "/work",
 			trusted: false,
 			// Read when the context is built, so a case can change the branch between two events.
 			branch: manager.getBranch(),
-			contextWindow,
+			// `null` means the host reports no usage at all, which is the no-window path.
+			contextWindow: contextWindow ?? undefined,
+			tokens,
 			model: "model" in options ? options.model : undefined,
 			modelRegistry: { ...modelRegistry, ...summarizer.modelRegistry },
 			notify: (message) => notices.push(message),
@@ -174,7 +187,8 @@ function harness(options: HarnessOptions = {}) {
 		context,
 		fire,
 		manager,
-		holder,
+		displays,
+		indicators,
 		conversation,
 		summary,
 		summarizer,
@@ -372,45 +386,80 @@ test("the gate stops the handler while taiknr is off and lets it run once it is 
 	expect(appendedBlockText(result, 0)).toBe(formatRecalledContext([item]));
 });
 
-test("the block recall appended is the estimate the request figures report", async () => {
-	const { fire, context, item, holder, store } = harness();
-	const posts: Publication[] = [];
-	holder.install(
-		createInstrumentsPublisher({
-			sink: {
-				register() {},
-				post(publication) {
-					posts.push(publication);
-				},
-			},
-			store,
-		}),
-	);
+test("the scorer's start and end reach the installed display", async () => {
+	const { fire, context, item, indicators } = harness();
 
 	const result = await fire(context(), [prompt("why?")]);
 
 	expect(appendedBlockText(result, 0)).toBe(formatRecalledContext([item]));
-	holder
-		.current()
-		.requestBuilt(() => ({ pair: undefined, messageEstimates: [], toolResults: [], latestUser: undefined }));
-	const request = posts[posts.length - 1];
-	expect(request.recalled).toBe(tokenEstimate(formatRecalledContext([item])));
-	expect(Number(request.recalled)).toBeGreaterThan(0);
+	// The observer handed to the scorer is the one built here, so a context.ts handing it any other
+	// observer records nothing.
+	expect(indicators).toEqual([
+		{ running: true, ids: 1 },
+		{ running: false, ids: 0 },
+	]);
 });
 
-test("the classifier's posts reach the bus even when the emit throws", async () => {
-	const { fire, context, item, holder, store } = harness();
-	const bus = createFakePi({ emitThrows: true });
-	holder.install(createInstrumentsPublisher({ sink: createJeffersonBusAdapter(bus.pi), store }));
+test("each of the five paths after the ready check reports the request's facts, and the not-ready one does not", async () => {
+	const { fire, context, conversation } = harness();
+	const facts = () => ({
+		recalledIds: conversation.current().requestRecalledIds,
+		estimatedTokens: conversation.current().estimatedTokens,
+	});
 
-	const result = await fire(context(), [prompt("why?")]);
+	// No user prompt.
+	await fire(context(), [CUSTOM]);
+	expect(facts()).toEqual({ recalledIds: [], estimatedTokens: undefined });
 
-	expect(appendedBlockText(result, 0)).toBe(formatRecalledContext([item]));
-	expect(bus.emitted.map(({ data }) => data)).toEqual([
-		{ extension: "taiknr", field: "deciding", value: true },
-		{ extension: "taiknr", field: "decidingItems", value: 1 },
-		{ extension: "taiknr", field: "deciding", value: false },
-	]);
+	// No window.
+	await fire(context(undefined, null), [prompt("why?")]);
+	expect(facts()).toEqual({ recalledIds: [], estimatedTokens: undefined });
+
+	// A budget of 0 or less: the window is smaller than the reserve.
+	await fire(context(undefined, 1), [prompt("why?")]);
+	expect(facts()).toEqual({ recalledIds: [], estimatedTokens: undefined });
+
+	// Recall appended nothing.
+	const {
+		fire: fireLow,
+		context: contextLow,
+		conversation: conversationLow,
+	} = harness({
+		config: { decisionThreshold: 0.95 },
+		classify: async (_model, classifyContext) => ({
+			stopReason: "stop",
+			answers: answeredLow(classifyContext),
+		}),
+	});
+	await fireLow(contextLow(), [prompt("why?")]);
+	expect(conversationLow.current().requestRecalledIds).toEqual([]);
+
+	// The block appended.
+	const { fire: fireBlock, context: contextBlock, conversation: conversationBlock, item } = harness();
+	await fireBlock(contextBlock(), [prompt("why?")]);
+	expect(conversationBlock.current().requestRecalledIds).toEqual([item.id]);
+});
+
+test("a not-ready session reports nothing at all", async () => {
+	const { fire, context, conversation } = harness({ ready: false });
+
+	await fire(context(), [prompt("why?")]);
+
+	expect(conversation.current().requestRecalledIds).toEqual([]);
+	expect(conversation.current().estimatedTokens).toBeUndefined();
+});
+
+test("a scoring fact with a negative token count shows one notice naming the field and its source, and a second shows none", async () => {
+	const { fire, context } = harness();
+	const notices: string[] = [];
+
+	await fire(context(notices, 200_000, -5), [prompt("why?")]);
+	expect(notices).toHaveLength(1);
+	expect(notices[0]).toContain("source=requestFacts");
+	expect(notices[0]).toContain("estimatedTokens");
+
+	await fire(context(notices, 200_000, -5), [prompt("again", 2)]);
+	expect(notices).toHaveLength(1);
 });
 
 test("cell (a) carries the block this request built, and is cleared at every context_with_system", async () => {
