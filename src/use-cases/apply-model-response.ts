@@ -151,6 +151,7 @@ export function applyModelResponse(intake: ResponseIntake, deps: ApplyModelRespo
 			x: { usage: x.usage, provider: x.provider, model: x.model, timestampMs: x.timestampMs },
 			previous,
 			between: stretch,
+			context: path.slice(0, path.indexOf(x)),
 			sigma,
 			carriedAny,
 			shaping: shapingNow,

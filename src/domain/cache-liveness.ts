@@ -33,6 +33,8 @@ export interface LivenessInput {
 	x: { usage: Usage; provider: string; model: string; timestampMs: number };
 	previous: PreviousRequest | undefined;
 	between: readonly PathEntry[];
+	/** The path's entries before *x*: the whole context *x*'s projection carries, which condition 2 tests. */
+	context: readonly PathEntry[];
 	sigma: number | undefined;
 	carriedAny: boolean;
 	shaping: boolean;
@@ -140,10 +142,17 @@ function modeAllows(mode: CacheWarmingMode, phase: WarmingPhase): boolean {
 	return phase === "idle" ? mode === "idle" : mode === "streaming" || mode === "idle";
 }
 
-/** Whether a compaction summary, a branch summary or a custom message sits between *p* and *x*. */
-function contextIsRecreated(between: readonly PathEntry[]): boolean {
-	return between.some(
-		(entry) => entry.kind === "customMessage" || entry.kind === "compaction" || entry.kind === "branchSummary",
+/**
+ * Whether *x*'s projection re-creates a message on every request: a compaction summary anywhere on the
+ * path, a branch summary, or a custom message no null edit omitted. It tests the whole context, because
+ * a compaction before *p* puts its summary in every later projection.
+ */
+function contextIsRecreated(context: readonly PathEntry[]): boolean {
+	return context.some(
+		(entry) =>
+			entry.kind === "compaction" ||
+			entry.kind === "branchSummary" ||
+			(entry.kind === "customMessage" && !entry.omitted),
 	);
 }
 
@@ -171,7 +180,7 @@ export function liveness(input: LivenessInput): Liveness {
 	const warmerRan =
 		opensRun &&
 		input.carriedAny &&
-		!contextIsRecreated(input.between) &&
+		!contextIsRecreated(input.context) &&
 		modeAllows(input.warming.mode, phase) &&
 		input.warming.ttlMs !== undefined &&
 		input.warming.delayMs !== undefined &&

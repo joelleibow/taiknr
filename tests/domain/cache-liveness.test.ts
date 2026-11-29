@@ -100,18 +100,23 @@ function warming(overrides: Partial<WarmingAnswers> = {}): WarmingAnswers {
 	};
 }
 
-/** One liveness input whose parts a case overrides only where it cares. */
+/**
+ * One liveness input whose parts a case overrides only where it cares. `context` is the path's entries
+ * before *x*, so it defaults to *p*'s own entry beside whatever sits between *p* and *x*.
+ */
 function input(overrides: Partial<LivenessInput> = {}): LivenessInput {
-	return {
+	const merged: LivenessInput = {
 		x: { usage: usage({ cacheRead: 2_000, input: 500 }), provider: "anthropic", model: "opus-5", timestampMs: 2_000 },
 		previous: previous(),
 		between: [user(1_500)],
+		context: [],
 		sigma: 1_500,
 		carriedAny: true,
 		shaping: false,
 		warming: warming(),
 		...overrides,
 	};
+	return { ...merged, context: overrides.context ?? [assistant(), ...merged.between] };
 }
 
 /** One archived item whose fields a case overrides only where it cares. */
@@ -182,6 +187,23 @@ test("E3 a compaction summary between the requests means the warmer did not run"
 	const result = liveness(input({ between: [user(1_200), { kind: "branchSummary", id: "b1" }] }));
 
 	expect(result.warmerRan).toBe(false);
+});
+
+test("E3 a compaction before p in the context means the warmer did not run", () => {
+	const between = [user(1_500)];
+	const result = liveness(input({ between, context: [compaction("a1"), assistant(), ...between] }));
+
+	expect(result.phase).toBe("idle");
+	expect(result.warmerRan).toBe(false);
+});
+
+test("E3 a custom message a null edit omitted does not stop the warmer", () => {
+	const omitted: PathEntry = { kind: "customMessage", id: "c1", timestampMs: 1_300, omitted: true };
+	const between = [omitted];
+	const result = liveness(input({ between, context: [assistant(), ...between] }));
+
+	expect(result.phase).toBe("idle");
+	expect(result.warmerRan).toBe(true);
 });
 
 test("E3 no carried item means the warmer did not run", () => {

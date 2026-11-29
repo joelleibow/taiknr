@@ -154,6 +154,19 @@ function noWarming(): CacheWarming {
 	};
 }
 
+/** A cache-warming port whose idle warmer keeps refreshing, deciding warm at one cent a refresh. */
+function idleWarming(): CacheWarming {
+	return {
+		mode: () => "idle",
+		replayable: () => true,
+		ttlMs: () => 300_000,
+		delayMs: () => 60_000,
+		maxIdleAgeMs: 300_000,
+		maxAgeMs: 300_000,
+		decide: () => ({ action: "warm", warmCost: 0.01 }),
+	};
+}
+
 /** A notifier that warns once per session, as the host's does: the first notice spends it. */
 function warningNotifier() {
 	const warnings: string[] = [];
@@ -484,4 +497,25 @@ test("a request with no estimate records no miss", () => {
 	applyModelResponse({ entryId: "r2", items: [], eligibleIds: new Set(), placement: null }, deps);
 
 	expect(conversation.current().estimateMiss).toBeUndefined();
+});
+
+test("a compaction before the previous request stops the warmer's credit", () => {
+	const asking = assistant("r1", usageOf({ input: 0, output: 20, cacheRead: 10_000, cacheWrite: 0 }));
+	const opened: PathEntry = { kind: "user", id: "u2", timestampMs: 300_000, omitted: false };
+	const answered = assistant("r2", usageOf({ input: 100, output: 20, cacheRead: 9_000, cacheWrite: 0 }), {
+		timestampMs: 400_000,
+	});
+	// A compaction sits before *p*, so pi's projection re-creates its summary on every later request
+	// and the taiknr-less warmer stopped at each settle: no refresh was spared, so no credit is taken.
+	const compactionEntry: PathEntry = { kind: "compaction", id: "k1", firstKeptEntryId: "r1" };
+	const carried = item("a1", { outputSize: 1_500, stubSize: 20 });
+	const state = seeded({ previousRequest: previousOf(asking) });
+	const { conversation, deps } = harness(state, {
+		path: [compactionEntry, asking, opened, answered],
+		warming: idleWarming(),
+	});
+
+	applyModelResponse({ entryId: "r2", items: [carried], eligibleIds: new Set(["a1"]), placement: null }, deps);
+
+	expect(conversation.current().round.rewriteDollars).toBeLessThanOrEqual(0);
 });
