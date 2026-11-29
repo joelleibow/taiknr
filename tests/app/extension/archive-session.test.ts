@@ -135,11 +135,12 @@ test("a settled run stubs its large output, keeps the image and records the item
 		rawText: BIG_TEXT,
 	});
 	// The metrics the figures read: pi's estimate of each size, unmeasured, stamped at the turn it committed at.
+	// The run applies two responses (the tool call, then the answer), so the ordinal it commits at is 2.
 	const stored = asArchivedItem(batches[0][0]) as ArchivedItem;
 	expect(stored.measured).toBe(false);
 	expect(stored.stubSize).toBeGreaterThanOrEqual(0);
 	expect(stored.outputSize).toBeGreaterThanOrEqual(0);
-	expect(stored.stubbedAtTurn).toBe(0);
+	expect(stored.stubbedAtTurn).toBe(2);
 	expect(contextEdits(session)).toHaveLength(1);
 	expect(contextEdits(session)[0]).toMatchObject({
 		targetId: id,

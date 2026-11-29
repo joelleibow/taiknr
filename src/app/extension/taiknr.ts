@@ -12,6 +12,7 @@ import { registerSessionStartHandler } from "../../infra/pi-event-handlers/sessi
 import { registerSessionTreeHandler } from "../../infra/pi-event-handlers/session-tree.js";
 import { registerToolCallHandler } from "../../infra/pi-event-handlers/tool-call.js";
 import { registerTurnEndHandler } from "../../infra/pi-event-handlers/turn-end.js";
+import { registerTurnEndFactsHandler } from "../../infra/pi-event-handlers/turn-end-facts.js";
 import type { PayloadCacheState } from "../../use-cases/payload-cache.js";
 import type { RecallCache } from "../../use-cases/recall-relevant-context.js";
 import { createConversationStateHolder } from "./conversation-state-holder.js";
@@ -54,6 +55,7 @@ export default function taiknr(pi: ExtensionAPI): void {
 		conversation,
 		originalContentByEntryId,
 	});
+	registerTurnEndFactsHandler(gatedPi, { conversation, store, payloadCache });
 	registerAgentBeforeSettleHandler(gatedPi, {
 		store,
 		conversation,

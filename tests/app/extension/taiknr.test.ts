@@ -2,7 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { expect, test } from "vitest";
 import taiknr from "../../../src/app/extension/taiknr.js";
 
-test("registers the eleven lifecycle registrations and touches nothing else", () => {
+test("registers the twelve lifecycle registrations and touches nothing else", () => {
 	const events: string[] = [];
 	const fake = new Proxy({} as ExtensionAPI, {
 		get(_target, prop) {
@@ -22,6 +22,7 @@ test("registers the eleven lifecycle registrations and touches nothing else", ()
 		"session_start",
 		"session_tree",
 		"tool_call",
+		"turn_end",
 		"turn_end",
 	]);
 });
