@@ -159,6 +159,24 @@ test("an entry with incomplete metrics loads as an old item", () => {
 	]);
 });
 
+test("an entry refused for a bad optional field loads as an old item, carrying neither field", () => {
+	const { store } = recordingStore();
+	const refused = {
+		...item("aaaa1111"),
+		stubSize: 9,
+		outputSize: 9,
+		measured: true,
+		cacheWriteCost: "x",
+		stubbedAtTurn: -1,
+	} as unknown as ArchivedToolOutput;
+
+	hydrateArchiveStore([[refused]], store, estimator);
+
+	expect(store.getAll()).toEqual([
+		{ ...item("aaaa1111"), stubSize: "[archived aaaa1111]".length, outputSize: 1, measured: false },
+	]);
+});
+
 test("a complete entry is carried untouched, its committed turn included", () => {
 	const { store } = recordingStore();
 	const complete = { ...item("aaaa1111"), stubSize: 9, outputSize: 9, measured: true, stubbedAtTurn: 4 };
