@@ -8,6 +8,7 @@ import { registerConversationSummarySettledHandler } from "../../infra/pi-event-
 import { registerConversationSummaryShutdownHandler } from "../../infra/pi-event-handlers/conversation-summary-shutdown.js";
 import { registerPayloadCacheCommitHandler } from "../../infra/pi-event-handlers/payload-cache-commit.js";
 import { registerRoundOpenHandler } from "../../infra/pi-event-handlers/round-open.js";
+import { registerRoundRecordSettledHandler } from "../../infra/pi-event-handlers/round-record-settled.js";
 import { registerSessionCompactHandler } from "../../infra/pi-event-handlers/session-compact.js";
 import { registerSessionStartHandler } from "../../infra/pi-event-handlers/session-start.js";
 import { registerSessionTreeHandler } from "../../infra/pi-event-handlers/session-tree.js";
@@ -46,9 +47,9 @@ export default function taiknr(pi: ExtensionAPI): void {
 	// Handlers stay thin Pi event bridges; adapters translate Pi DTOs to domain contracts. Each
 	// publishing registrar follows the registrar whose outcome it reads, because pi runs one event's
 	// handlers in registration order.
-	registerSessionStartHandler(pi, store, session);
-	registerSessionTreeHandler(gatedPi, store);
-	registerSessionCompactHandler(gatedPi, store);
+	registerSessionStartHandler(pi, store, session, conversation, summary);
+	registerSessionTreeHandler(gatedPi, store, conversation, summary);
+	registerSessionCompactHandler(gatedPi, store, conversation);
 	registerToolCallHandler(gatedPi, argsByCallId);
 	registerTurnEndHandler(gatedPi, {
 		config: session,
@@ -75,5 +76,6 @@ export default function taiknr(pi: ExtensionAPI): void {
 	registerBeforeProviderRequestHandler(gatedPi, payloadCache);
 	registerPayloadCacheCommitHandler(gatedPi, payloadCache);
 	registerConversationSummarySettledHandler(gatedPi, { config: session, summary, conversation });
+	registerRoundRecordSettledHandler(gatedPi, { conversation });
 	registerConversationSummaryShutdownHandler(gatedPi, summary);
 }

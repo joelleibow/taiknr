@@ -1,16 +1,29 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { hydrateArchiveStore } from "../../use-cases/hydrate-archive-store.js";
-import type { ArchiveStore } from "../../use-cases/ports.js";
-import { readArchiveBatchesFromBranch } from "../adapters/pi-archive-adapter.js";
+import type { ArchiveStore, ConversationStateHolder } from "../../use-cases/ports.js";
+import { restoreConversation } from "../../use-cases/restore-conversation.js";
+import { createPiRecordsAdapter } from "../adapters/pi-records-adapter.js";
+import { createSessionReader } from "../adapters/pi-session-totals-adapter.js";
 import { createPiSizeEstimatorAdapter } from "../adapters/pi-size-estimator-adapter.js";
 
-export function registerSessionCompactHandler(pi: ExtensionAPI, store: ArchiveStore): void {
+/**
+ * Restore the store and the marks after a compaction. A cancelled compaction fires
+ * `session_compact_failed`, which taiknr does not register, so there is nothing to derive or restore.
+ */
+export function registerSessionCompactHandler(
+	pi: ExtensionAPI,
+	store: ArchiveStore,
+	conversation: ConversationStateHolder,
+): void {
 	pi.on("session_compact", (_event, ctx) => {
-		// A compaction reads the whole branch, so every pre-compaction batch stays in the archive.
-		hydrateArchiveStore(
-			readArchiveBatchesFromBranch(ctx.sessionManager.getBranch()),
-			store,
-			createPiSizeEstimatorAdapter(),
+		restoreConversation(
+			{ kind: "compact" },
+			{
+				conversation,
+				store,
+				records: createPiRecordsAdapter(pi, ctx),
+				sessionReader: createSessionReader(ctx),
+				estimator: createPiSizeEstimatorAdapter(),
+			},
 		);
 	});
 }

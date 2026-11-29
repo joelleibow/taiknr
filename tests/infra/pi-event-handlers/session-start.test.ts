@@ -8,6 +8,8 @@ import {
 	SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { createConversationStateHolder } from "../../../src/app/extension/conversation-state-holder.js";
+import { createConversationSummaryState } from "../../../src/app/extension/conversation-summary-state.js";
 import {
 	createSessionConfig,
 	type SessionConfig,
@@ -23,6 +25,7 @@ import type { ArchivedItem, ArchivedToolOutput } from "../../../src/domain/archi
 import { InMemoryArchiveStore, TAIKNR_SIDE_STORE_TYPE } from "../../../src/infra/adapters/pi-archive-adapter.js";
 import { registerSessionStartHandler } from "../../../src/infra/pi-event-handlers/session-start.js";
 import { createContextStub, createFakePi } from "../../support/fake-pi.js";
+import { twoCompactionPath } from "../../support/two-compaction-path.js";
 
 let originalAgentDir: string | undefined;
 let originalCwd: string;
@@ -66,8 +69,10 @@ function projectConfigFile(cwd: string, text: string): string {
 /** Register the bridge on a fresh fake `pi`, against the case's own store. */
 function register(session: SessionConfig, store = new InMemoryArchiveStore()) {
 	const fake = createFakePi();
-	registerSessionStartHandler(fake.pi, store, session);
-	return fake;
+	const conversation = createConversationStateHolder();
+	const summary = createConversationSummaryState();
+	registerSessionStartHandler(fake.pi, store, session, conversation, summary);
+	return { fake, conversation, summary };
 }
 
 /** An archived item carrying just the id this file asserts on, and complete metrics. */
@@ -115,7 +120,7 @@ function spyOnConsole() {
 test("an agent file under the agent directory reaches the holder", () => {
 	agentConfigFile('{"decisionThreshold":0.9}');
 	const session = createSessionConfig();
-	const fake = register(session);
+	const { fake } = register(session);
 
 	startSession(fake, createContextStub({ cwd: workDirectory, trusted: false, branch: [] }));
 
@@ -127,7 +132,7 @@ test("an untrusted project file is never read", () => {
 	agentConfigFile('{"decisionThreshold":0.9}');
 	projectConfigFile(workDirectory, '{"minCharsToArchive":');
 	const session = createSessionConfig();
-	const fake = register(session);
+	const { fake } = register(session);
 
 	expect(() => startSession(fake, createContextStub({ cwd: workDirectory, trusted: false, branch: [] }))).not.toThrow();
 
@@ -138,7 +143,7 @@ test("a trusted project file wins over the agent file", () => {
 	agentConfigFile('{"enabled":true}');
 	projectConfigFile(workDirectory, '{"enabled":false}');
 	const session = createSessionConfig();
-	const fake = register(session);
+	const { fake } = register(session);
 
 	startSession(fake, createContextStub({ cwd: workDirectory, trusted: true, branch: [] }));
 
@@ -151,7 +156,7 @@ test("no parent directory is searched for a project file", () => {
 	const childDirectory = join(workDirectory, "child");
 	mkdirSync(childDirectory);
 	const session = createSessionConfig();
-	const fake = register(session);
+	const { fake } = register(session);
 
 	expect(() => startSession(fake, createContextStub({ cwd: childDirectory, trusted: true, branch: [] }))).not.toThrow();
 
@@ -161,7 +166,7 @@ test("no parent directory is searched for a project file", () => {
 test("a rejected file leaves the holder rejected and throws the report", () => {
 	agentConfigFile('{"decisionThreshold":2}');
 	const session = createSessionConfig();
-	const fake = register(session);
+	const { fake } = register(session);
 
 	let thrown: unknown;
 	try {
@@ -183,7 +188,7 @@ test("a rejected trusted project file does not fall back to the agent file", () 
 	agentConfigFile('{"decisionThreshold":0.9}');
 	const projectPath = projectConfigFile(workDirectory, '{"minCharsToArchive":-1}');
 	const session = createSessionConfig();
-	const fake = register(session);
+	const { fake } = register(session);
 
 	expect(() => startSession(fake, createContextStub({ cwd: workDirectory, trusted: true, branch: [] }))).toThrow();
 
@@ -199,7 +204,7 @@ test("a second session start re-reads, so an in-memory flip ends", () => {
 	const secondDirectory = join(workDirectory, "second");
 	projectConfigFile(secondDirectory, '{"minCharsToArchive":10}');
 	const session = createSessionConfig();
-	const fake = register(session);
+	const { fake } = register(session);
 
 	startSession(fake, createContextStub({ cwd: workDirectory, trusted: true, branch: [] }));
 	expect(readyConfig(session.state)).toEqual({
@@ -225,7 +230,7 @@ test("a relative agent directory still yields an absolute agent path", () => {
 	mkdirSync(join(workDirectory, "agent"));
 	writeFileSync(join(workDirectory, "agent", CONFIG_FILE_NAME), "");
 	const session = createSessionConfig();
-	const fake = register(session);
+	const { fake } = register(session);
 
 	let thrown: unknown;
 	try {
@@ -243,7 +248,7 @@ test("a relative agent directory still yields an absolute agent path", () => {
 test("a fixed file clears a prior rejection", () => {
 	const path = agentConfigFile("[]");
 	const session = createSessionConfig();
-	const fake = register(session);
+	const { fake } = register(session);
 
 	expect(() => startSession(fake, createContextStub({ cwd: workDirectory, trusted: false, branch: [] }))).toThrow();
 	expect(session.state.status).toBe("rejected");
@@ -258,7 +263,7 @@ test("a valid off is silent", () => {
 	agentConfigFile('{"enabled":false}');
 	const spies = spyOnConsole();
 	const session = createSessionConfig();
-	const fake = register(session);
+	const { fake } = register(session);
 
 	startSession(fake, createContextStub({ cwd: workDirectory, trusted: false, branch: [] }));
 
@@ -269,7 +274,7 @@ test("a valid off is silent", () => {
 test("no config file anywhere resolves to the defaults, loudly and silently", () => {
 	const spies = spyOnConsole();
 	const session = createSessionConfig();
-	const fake = register(session);
+	const { fake } = register(session);
 
 	expect(() => startSession(fake, createContextStub({ cwd: workDirectory, trusted: true, branch: [] }))).not.toThrow();
 
@@ -280,7 +285,7 @@ test("no config file anywhere resolves to the defaults, loudly and silently", ()
 test("an active session hydrates the store from its branch", () => {
 	const session = createSessionConfig();
 	const store = new InMemoryArchiveStore();
-	const fake = register(session, store);
+	const { fake } = register(session, store);
 	const branch = branchWith([item("aaaa1111")], [item("bbbb2222"), item("cccc3333")]);
 
 	startSession(fake, createContextStub({ cwd: workDirectory, trusted: false, branch }));
@@ -293,7 +298,7 @@ test("a session configured off hydrates nothing", () => {
 	const session = createSessionConfig();
 	const store = new InMemoryArchiveStore();
 	store.addBatch([item("stale")]);
-	const fake = register(session, store);
+	const { fake } = register(session, store);
 
 	startSession(fake, createContextStub({ cwd: workDirectory, trusted: false, branch: branchWith([item("aaaa1111")]) }));
 
@@ -305,7 +310,7 @@ test("a rejected config file hydrates nothing and reports only the rejection", (
 	const session = createSessionConfig();
 	const store = new InMemoryArchiveStore();
 	store.addBatch([item("stale")]);
-	const fake = register(session, store);
+	const { fake } = register(session, store);
 
 	expect(() =>
 		startSession(
@@ -317,10 +322,40 @@ test("a rejected config file hydrates nothing and reports only the rejection", (
 	expect(store.getAll().map(({ id }) => id)).toEqual(["stale"]);
 });
 
+test("a path with two compactions leaves the pruned item out of the store", () => {
+	const session = createSessionConfig();
+	const store = new InMemoryArchiveStore();
+	const { fake } = register(session, store);
+	const manager = SessionManager.inMemory();
+	const { prunedId, keptId } = twoCompactionPath(manager, (batch) =>
+		manager.appendCustomEntry(TAIKNR_SIDE_STORE_TYPE, batch),
+	);
+
+	startSession(fake, createContextStub({ cwd: workDirectory, trusted: false, branch: manager.getBranch() }));
+
+	expect(store.getAll().map(({ id }) => id)).toEqual([keptId]);
+	expect(store.getAll().map(({ id }) => id)).not.toContain(prunedId);
+});
+
+test("a restore whose read throws reaches the caller with the store and the state unchanged", () => {
+	const session = createSessionConfig();
+	const store = new InMemoryArchiveStore();
+	store.addBatch([item("stale")]);
+	const { fake, conversation } = register(session, store);
+	const before = conversation.current();
+
+	expect(() =>
+		startSession(fake, createContextStub({ cwd: workDirectory, trusted: false, branch: [], hostReadsThrow: true })),
+	).toThrow();
+
+	expect(store.getAll().map(({ id }) => id)).toEqual(["stale"]);
+	expect(conversation.current()).toBe(before);
+});
+
 test("a branch carrying no side-store entry leaves the store empty", () => {
 	const session = createSessionConfig();
 	const store = new InMemoryArchiveStore();
-	const fake = register(session, store);
+	const { fake } = register(session, store);
 
 	startSession(fake, createContextStub({ cwd: workDirectory, trusted: false, branch: [] }));
 
@@ -330,7 +365,7 @@ test("a branch carrying no side-store entry leaves the store empty", () => {
 test("hydration appends no session entry and prints nothing", () => {
 	const session = createSessionConfig();
 	const store = new InMemoryArchiveStore();
-	const fake = register(session, store);
+	const { fake } = register(session, store);
 	const manager = SessionManager.inMemory();
 	manager.appendCustomEntry(TAIKNR_SIDE_STORE_TYPE, [item("aaaa1111")]);
 	const entriesBefore = manager.getEntries().length;
@@ -346,7 +381,7 @@ test("hydration appends no session entry and prints nothing", () => {
 test("a config file edited after session start changes nothing until the next session start", () => {
 	agentConfigFile('{"enabled":true}');
 	const session = createSessionConfig();
-	const fake = register(session);
+	const { fake } = register(session);
 	startSession(fake, createContextStub({ cwd: workDirectory, trusted: false, branch: [] }));
 	expect(readyConfig(session.state).enabled).toBe(true);
 

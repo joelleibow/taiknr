@@ -1,5 +1,7 @@
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { expect, test, vi } from "vitest";
+import { createConversationStateHolder } from "../../../src/app/extension/conversation-state-holder.js";
+import { createConversationSummaryState } from "../../../src/app/extension/conversation-summary-state.js";
 import { createGatedPi } from "../../../src/app/extension/handler-gate.js";
 import { createSessionConfig } from "../../../src/config/session-config.js";
 import { DEFAULT_TAIKNR_CONFIG, TaiknrConfigError } from "../../../src/config/taiknr-config.js";
@@ -7,6 +9,7 @@ import type { ArchivedItem, ArchivedToolOutput } from "../../../src/domain/archi
 import { InMemoryArchiveStore, TAIKNR_SIDE_STORE_TYPE } from "../../../src/infra/adapters/pi-archive-adapter.js";
 import { registerSessionCompactHandler } from "../../../src/infra/pi-event-handlers/session-compact.js";
 import { createContextStub, createFakePi } from "../../support/fake-pi.js";
+import { twoCompactionPath } from "../../support/two-compaction-path.js";
 
 /** An archived item carrying just the id this file asserts on, and complete metrics. */
 function item(id: string): ArchivedItem {
@@ -29,8 +32,10 @@ function harness(hook: (session: ReturnType<typeof createSessionConfig>) => void
 	const session = createSessionConfig();
 	const manager = SessionManager.inMemory();
 	const store = new InMemoryArchiveStore();
+	const conversation = createConversationStateHolder();
+	const summary = createConversationSummaryState();
 	hook(session);
-	registerSessionCompactHandler(createGatedPi(fake.pi, session), store);
+	registerSessionCompactHandler(createGatedPi(fake.pi, session), store, conversation);
 
 	/** Fire the recorded `session_compact` handler against the branch as it stands. */
 	function compact() {
@@ -51,7 +56,7 @@ function harness(hook: (session: ReturnType<typeof createSessionConfig>) => void
 		return manager.appendCustomEntry(TAIKNR_SIDE_STORE_TYPE, batch);
 	}
 
-	return { manager, session, store, compact, archive };
+	return { manager, session, store, conversation, summary, compact, archive };
 }
 
 function ready(session: ReturnType<typeof createSessionConfig>): void {
@@ -78,6 +83,16 @@ test("a side-store entry from before the compaction still contributes its items"
 	test_.compact();
 
 	expect(test_.store.getAll().map(({ id }) => id)).toEqual(["aaaa1111"]);
+});
+
+test("an item the derivation prunes is absent from the restored store", () => {
+	const test_ = harness();
+	const { prunedId, keptId } = twoCompactionPath(test_.manager, test_.archive);
+
+	test_.compact();
+
+	expect(test_.store.getAll().map(({ id }) => id)).toEqual([keptId]);
+	expect(test_.store.getAll().map(({ id }) => id)).not.toContain(prunedId);
 });
 
 test("a branch carrying no archive leaves the store empty and prints nothing", () => {

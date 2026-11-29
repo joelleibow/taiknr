@@ -2,9 +2,10 @@ import { resolve } from "node:path";
 import { CONFIG_DIR_NAME, type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { SessionConfig } from "../../config/session-config.js";
 import { CONFIG_FILE_NAME, loadTaiknrConfig, TaiknrConfigError } from "../../config/taiknr-config.js";
-import { hydrateArchiveStore } from "../../use-cases/hydrate-archive-store.js";
-import type { ArchiveStore } from "../../use-cases/ports.js";
-import { readArchiveBatchesFromBranch } from "../adapters/pi-archive-adapter.js";
+import type { ArchiveStore, ConversationStateHolder, ConversationSummaryState } from "../../use-cases/ports.js";
+import { restoreConversation } from "../../use-cases/restore-conversation.js";
+import { createPiRecordsAdapter } from "../adapters/pi-records-adapter.js";
+import { createSessionReader } from "../adapters/pi-session-totals-adapter.js";
 import { createPiSizeEstimatorAdapter } from "../adapters/pi-size-estimator-adapter.js";
 
 /**
@@ -12,7 +13,13 @@ import { createPiSizeEstimatorAdapter } from "../adapters/pi-size-estimator-adap
  * context and the host's helpers, load, record the outcome on the holder, and report a rejection by
  * throwing after the holder carries it.
  */
-export function registerSessionStartHandler(pi: ExtensionAPI, store: ArchiveStore, session: SessionConfig): void {
+export function registerSessionStartHandler(
+	pi: ExtensionAPI,
+	store: ArchiveStore,
+	session: SessionConfig,
+	conversation: ConversationStateHolder,
+	summary: ConversationSummaryState,
+): void {
 	pi.on("session_start", (_event, ctx) => {
 		const agentConfigPath = resolve(getAgentDir(), CONFIG_FILE_NAME);
 		const projectConfigPath = ctx.isProjectTrusted() ? resolve(ctx.cwd, CONFIG_DIR_NAME, CONFIG_FILE_NAME) : undefined;
@@ -29,10 +36,15 @@ export function registerSessionStartHandler(pi: ExtensionAPI, store: ArchiveStor
 
 		// The archive is only current for a session that is on, and only after its config resolved.
 		if (!session.isActive()) return;
-		hydrateArchiveStore(
-			readArchiveBatchesFromBranch(ctx.sessionManager.getBranch()),
-			store,
-			createPiSizeEstimatorAdapter(),
+		restoreConversation(
+			{ kind: "start", summary },
+			{
+				conversation,
+				store,
+				records: createPiRecordsAdapter(pi, ctx),
+				sessionReader: createSessionReader(ctx),
+				estimator: createPiSizeEstimatorAdapter(),
+			},
 		);
 	});
 }
