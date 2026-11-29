@@ -59,7 +59,7 @@ function toPathEntry(entry: SessionEntry, omitted: boolean): PathEntry {
 }
 
 /** The branch as `PathEntry[]`, in branch order, with each entry's omission edit applied. */
-export function toPathEntries(entries: readonly SessionEntry[]): PathEntry[] {
+function toPathEntries(entries: readonly SessionEntry[]): PathEntry[] {
 	const edits = latestEdits(entries);
 	return entries.map((entry) => toPathEntry(entry, edits.get(entry.id)?.replacement === null));
 }

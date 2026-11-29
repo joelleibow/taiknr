@@ -1,5 +1,5 @@
 import type { RecallBlockState } from "./request-facts.js";
-import { prompt, type Usage } from "./usage.js";
+import type { Usage } from "./usage.js";
 
 /**
  * The three money terms and the net, as design §4.3–§4.5 state them, over plain usage numbers and a
@@ -124,6 +124,3 @@ export function zTerm(input: {
 export function netOf(input: { x: number; y: number; z: number }): number {
 	return input.x + input.y + input.z;
 }
-
-/** The prompt sum the term reads, re-exported so a caller need not import `usage.ts` beside this module. */
-export { prompt };

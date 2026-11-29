@@ -80,7 +80,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /** An unreported call's one validity rule: a positive size, a named provider and model, a known kind. */
-export function isValidUnreportedCall(value: unknown): value is UnreportedCall {
+function isValidUnreportedCall(value: unknown): value is UnreportedCall {
 	if (!isPlainObject(value)) return false;
 	if (!isFiniteNumber(value.sentSize) || value.sentSize <= 0) return false;
 	if (!isNonEmptyString(value.provider) || !isNonEmptyString(value.model)) return false;

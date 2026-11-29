@@ -10,13 +10,10 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { ArchivedToolOutput } from "../../../src/domain/archived-output.js";
+import type { PathEntry } from "../../../src/domain/path-entry.js";
 import { TAIKNR_SIDE_STORE_TYPE } from "../../../src/infra/adapters/pi-archive-adapter.js";
 import { extractLatestUserPrompt } from "../../../src/infra/adapters/pi-context-adapter.js";
-import {
-	createSessionReader,
-	readPiTotal,
-	toPathEntries,
-} from "../../../src/infra/adapters/pi-session-totals-adapter.js";
+import { createSessionReader, readPiTotal } from "../../../src/infra/adapters/pi-session-totals-adapter.js";
 import { installClassifierGuard, writeClassifierAgentConfig } from "../../support/classifier-guard.js";
 import { createContextStub } from "../../support/fake-pi.js";
 import { sessionHarness } from "../../support/session-harness.js";
@@ -142,6 +139,11 @@ function contextOf(branch: SessionEntry[], entries: SessionEntry[] = branch): Ex
 	return createContextStub({ cwd: "/tmp", trusted: false, branch, entries });
 }
 
+/** The branch as the session reader's own path, which is the only way production reads it. */
+function pathOf(branch: SessionEntry[]): PathEntry[] {
+	return createSessionReader(createContextStub({ cwd: "/work", trusted: false, branch })).path();
+}
+
 // --- the file's totals -------------------------------------------------------------------------
 
 test("an empty file totals zero and nothing", () => {
@@ -172,31 +174,31 @@ test("the sum is the file's, so an off-branch assistant entry counts", () => {
 // --- the path's plain entries ------------------------------------------------------------------
 
 test("an assistant entry's contextTokens is pi's calculateContextTokens of its usage", () => {
-	const path = toPathEntries([assistantEntry("a1", piUsage(1200, 0.1))]);
+	const path = pathOf([assistantEntry("a1", piUsage(1200, 0.1))]);
 	expect(path[0]).toMatchObject({ kind: "assistant", contextTokens: 1200 });
 });
 
 test("an assistant entry's totalTokens is used when it is set", () => {
 	const usage = { ...piUsage(1200, 0.1), totalTokens: 1500 };
-	const path = toPathEntries([assistantEntry("a1", usage)]);
+	const path = pathOf([assistantEntry("a1", usage)]);
 	expect(path[0]).toMatchObject({ kind: "assistant", contextTokens: 1500 });
 });
 
 test("a zero-usage assistant entry is omitted when a null edit targets it and not otherwise", () => {
 	const assistant = assistantEntry("a1", piUsage(0, 0));
-	const edited = toPathEntries([assistant, contextEdit("e1", "a1", null)]);
+	const edited = pathOf([assistant, contextEdit("e1", "a1", null)]);
 	expect(edited[0]).toMatchObject({ kind: "assistant", omitted: true });
-	const unedited = toPathEntries([assistant, contextEdit("e1", "a1", { content: "replaced" })]);
+	const unedited = pathOf([assistant, contextEdit("e1", "a1", { content: "replaced" })]);
 	expect(unedited[0]).toMatchObject({ kind: "assistant", omitted: false });
 });
 
 test("a custom message and a message map to their own kinds", () => {
-	const path = toPathEntries([userEntry("u1", "hi"), customMessage("c1")]);
+	const path = pathOf([userEntry("u1", "hi"), customMessage("c1")]);
 	expect(path.map((entry) => entry.kind)).toEqual(["user", "customMessage"]);
 });
 
 test("a cache_warm entry maps to cacheWarm wherever it sits", () => {
-	const path = toPathEntries([
+	const path = pathOf([
 		usageEntry("w1", "cache_warm", piUsage(40, 0.4)),
 		userEntry("u1", "hi"),
 		usageEntry("w2", "cache_warm", piUsage(80, 0.8)),
@@ -206,7 +208,7 @@ test("a cache_warm entry maps to cacheWarm wherever it sits", () => {
 });
 
 test("each compaction's firstKeptEntryId resolves to an entry on the path", () => {
-	const path = toPathEntries([
+	const path = pathOf([
 		userEntry("u1", "hi"),
 		compaction("k1", "u1"),
 		userEntry("u2", "again"),
@@ -219,7 +221,7 @@ test("each compaction's firstKeptEntryId resolves to an entry on the path", () =
 });
 
 test("a tool result carrying an image block is flagged as a non-text block", () => {
-	const path = toPathEntries([
+	const path = pathOf([
 		toolResultEntry("t1", [
 			{ type: "text", text: "x" },
 			{ type: "image", data: "AA==", mimeType: "image/png" },
@@ -231,7 +233,7 @@ test("a tool result carrying an image block is flagged as a non-text block", () 
 });
 
 test("a usage entry of another kind, a thinking-level change and a model change map to other kinds", () => {
-	const path = toPathEntries([
+	const path = pathOf([
 		usageEntry("u1", "cache_miss", piUsage(1, 0.1)),
 		thinkingChange("h1"),
 		modelChange("m1"),
@@ -241,12 +243,12 @@ test("a usage entry of another kind, a thinking-level change and a model change 
 });
 
 test("a bashExecution message maps to otherMessage", () => {
-	const path = toPathEntries([bashEntry("b1")]);
+	const path = pathOf([bashEntry("b1")]);
 	expect(path[0]).toMatchObject({ kind: "otherMessage" });
 });
 
 test("both of a compaction's neighbours are assistant entries and keep their order", () => {
-	const path = toPathEntries([
+	const path = pathOf([
 		assistantEntry("a1", piUsage(10, 0.1)),
 		compaction("k1", "a1"),
 		assistantEntry("a2", piUsage(20, 0.2)),
