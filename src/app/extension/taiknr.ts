@@ -11,6 +11,7 @@ import { registerFiguresRequestHandler } from "../../infra/pi-event-handlers/fig
 import { registerFiguresSettledHandler } from "../../infra/pi-event-handlers/figures-settled.js";
 import { registerFiguresTreeHandler } from "../../infra/pi-event-handlers/figures-tree.js";
 import { registerFiguresTurnHandler } from "../../infra/pi-event-handlers/figures-turn.js";
+import { registerJeffersonSessionStartHandler } from "../../infra/pi-event-handlers/jefferson-session-start.js";
 import { registerPayloadCacheCommitHandler } from "../../infra/pi-event-handlers/payload-cache-commit.js";
 import { registerRoundOpenHandler } from "../../infra/pi-event-handlers/round-open.js";
 import { registerRoundRecordSettledHandler } from "../../infra/pi-event-handlers/round-record-settled.js";
@@ -54,6 +55,7 @@ export default function taiknr(pi: ExtensionAPI): void {
 	// publishing registrar follows the registrar whose outcome it reads, because pi runs one event's
 	// handlers in registration order.
 	registerSessionStartHandler(pi, store, session, conversation, summary);
+	registerJeffersonSessionStartHandler(gatedPi, { config: session, displays, conversation, store });
 	registerSessionTreeHandler(gatedPi, store, conversation, summary);
 	registerFiguresTreeHandler(gatedPi, { displays, conversation, store });
 	registerSessionCompactHandler(gatedPi, store, conversation);

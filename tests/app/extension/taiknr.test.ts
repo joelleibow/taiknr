@@ -17,7 +17,7 @@ function runFactory() {
 	return { events, commands };
 }
 
-test("registers the nineteen lifecycle registrations and touches nothing else", () => {
+test("registers the twenty lifecycle registrations and touches nothing else", () => {
 	const { events } = runFactory();
 
 	expect(events.sort()).toEqual([
@@ -33,6 +33,7 @@ test("registers the nineteen lifecycle registrations and touches nothing else", 
 		"session_compact",
 		"session_compact",
 		"session_shutdown",
+		"session_start",
 		"session_start",
 		"session_tree",
 		"session_tree",

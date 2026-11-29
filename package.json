@@ -21,7 +21,7 @@
 		"@earendil-works/pi-ai": "^1.5.2",
 		"@earendil-works/pi-coding-agent": "^1.5.2",
 		"@types/node": "^22",
-		"pi-jefferson": "0.14.0",
+		"pi-jefferson": "github:joelleibow/pi-jefferson#8b8903fdd0de8c7e04c7582cc5aae4965326fb80",
 		"typescript": "^7.0.2",
 		"vitest": "^5.1.0"
 	}

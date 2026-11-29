@@ -13,6 +13,7 @@ import {
 	type AgentSettledEvent,
 	CONFIG_DIR_NAME,
 	type ExtensionAPI,
+	type SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { CONFIG_FILE_NAME } from "../../../src/config/taiknr-config.js";
@@ -161,14 +162,16 @@ test("a settled run stubs its large output, keeps the image and records the item
 });
 
 test("a settled run in a session with no display installed appends exactly one round record", async () => {
+	// The switch is the only way a session has no display: with it on taiknr installs Jefferson's.
+	writeClassifierAgentConfig(agentDirectory, { jeffersonInstruments: false });
 	const { errors, faux, session } = await sessionHarness({ workDirectory, agentDirectory });
 	queueToolRun(faux);
 
 	await session.prompt("run it");
 
 	expect(errors).toEqual([]);
-	// The publishing registrars have no display to push to, so the record's own append is the only
-	// thing the settled run leaves behind for a later push to read.
+	// No display is installed, so the record's own append is the only thing the settled run leaves
+	// behind for a later push to read.
 	const records = roundRecords(session);
 	expect(records).toHaveLength(1);
 	expect(isValidRoundRecord(records[0])).toBe(true);
@@ -495,4 +498,195 @@ test("a classifier that never answers fails open, and stubbing carries on", asyn
 
 	expect(errors).toEqual([]);
 	expect(sideStoreBatches(session)).toHaveLength(2);
+});
+
+/** One field report as it crossed the Jefferson bus, by the field name the registration declares. */
+type BusUpdate = { extension: string; field: string; value: unknown };
+
+/** What crossed the Jefferson bus, in the order it arrived. */
+type BusRecord = { registrations: unknown[]; updates: BusUpdate[]; order: string[] };
+
+/** An extension loaded after taiknr that records the bus from its factory body. */
+function busListener(state: BusRecord): InlineExtension {
+	return (pi) => {
+		// Subscribed in the factory body: an afterTaiknr extension's session_start runs after taiknr's,
+		// so a subscription made there would miss the registration and the opening values.
+		pi.events.on("jefferson:registration", (data) => {
+			state.registrations.push(data);
+			state.order.push("registration");
+		});
+		pi.events.on("jefferson:update", (data) => {
+			state.updates.push(data as BusUpdate);
+			state.order.push("update");
+		});
+	};
+}
+
+/** The last value posted for one field, or `undefined` when nothing ever was. */
+function lastField(state: BusRecord, field: string): unknown {
+	return state.updates.filter((update) => update.field === field).at(-1)?.value;
+}
+
+/** The archive's item count as the figures post it: the measured and the estimated census summed. */
+function postedItems(state: BusRecord): number {
+	return Number(lastField(state, "sizesMeasured") ?? 0) + Number(lastField(state, "sizesEstimated") ?? 0);
+}
+
+/** The values one field was posted at, in the order they crossed the bus. */
+function postedValues(state: BusRecord, field: string): unknown[] {
+	return state.updates.filter((update) => update.field === field).map(({ value }) => value);
+}
+
+/** An extension that proposes a boundary entry pi cannot apply, so pi discards the whole boundary. */
+function discardingCompetitor(): InlineExtension {
+	return (pi) => {
+		pi.on("agent_before_settle", (event) => ({
+			entries: [
+				...event.entries,
+				{ type: "context_edit" as const, targetId: "no-such-entry", replacement: { content: [] } },
+			],
+		}));
+	};
+}
+
+/** The one bus session a case watches: its recorder, and the harness that ran it. */
+function busSession(
+	options: { afterTaiknr?: InlineExtension[]; settings?: Parameters<typeof SettingsManager.inMemory>[0] } = {},
+) {
+	const bus: BusRecord = { registrations: [], updates: [], order: [] };
+	return {
+		bus,
+		session: sessionHarness(
+			{ workDirectory, agentDirectory },
+			{ ...options, afterTaiknr: [...(options.afterTaiknr ?? []), busListener(bus)] },
+		),
+	};
+}
+
+/** One settled tool run and one more prompt: the two prompts the compaction case needs. */
+async function runTwoPrompts(harness: Harness): Promise<void> {
+	queueToolRun(harness.faux);
+	await harness.session.prompt("run it");
+	harness.faux.setResponses([fauxAssistantMessage([fauxText("done 2")], { stopReason: "stop" })]);
+	await harness.session.prompt("one more");
+}
+
+test("a tree jump re-posts the archive's item count after the branch drops the item", async () => {
+	const { bus, session } = busSession();
+	const { errors, faux, session: agent } = await session;
+	queueToolRun(faux);
+
+	await agent.prompt("run it");
+
+	expect(errors).toEqual([]);
+	expect(bus.order[0]).toBe("registration");
+	expect(bus.registrations).toHaveLength(1);
+	expect(postedItems(bus)).toBe(1);
+
+	await agent.navigateTree(latestToolResultEntryId(agent), { summarize: false });
+
+	expect(errors).toEqual([]);
+	expect(postedItems(bus)).toBe(0);
+});
+
+test("a compaction after a discarded boundary re-posts the archive as the branch now carries it", async () => {
+	const { bus, session } = busSession({
+		afterTaiknr: [discardingCompetitor()],
+		settings: { compaction: { enabled: false, keepRecentTokens: 0 } },
+	});
+	const harness = await session;
+
+	await runTwoPrompts(harness);
+
+	// The discarded boundary is the evidence: the store gained the item, and the branch never did.
+	expect(harness.errors).toHaveLength(2);
+	for (const entry of harness.errors as { event: string; error: string }[]) {
+		expect(entry.event).toBe("agent_before_settle");
+		expect(entry.error.startsWith("Invalid boundary entries")).toBe(true);
+	}
+	expect(postedItems(bus)).toBe(1);
+
+	harness.faux.setResponses([
+		fauxAssistantMessage([fauxText("history summary")], { stopReason: "stop" }),
+		fauxAssistantMessage([fauxText("turn prefix summary")], { stopReason: "stop" }),
+	]);
+	await harness.session.compact();
+
+	expect(harness.errors).toHaveLength(2);
+	expect(postedItems(bus)).toBe(0);
+});
+
+test("a recall turn re-posts the decision indicator, running with its ids and then idle", async () => {
+	const bus: BusRecord = { registrations: [], updates: [], order: [] };
+	const probe: RecallProbe = { before: [], after: [] };
+	const { errors, faux, session } = await sessionHarness(
+		{ workDirectory, agentDirectory },
+		{ beforeTaiknr: [beforeProbe(probe)], afterTaiknr: [afterProbe(probe), busListener(bus)] },
+	);
+	probe.api?.setActiveTools(["big_out"]);
+	queueToolRun(faux);
+	await session.prompt("run it");
+	probe.api?.setActiveTools(["big_out", "noop"]);
+	guard.answer((ids) => Object.fromEntries(ids.map((id) => [id, 0.9])));
+	const posted = bus.updates.length;
+	queueNoopRun(faux);
+
+	await session.prompt("what did you see?");
+
+	const turn = bus.updates.slice(posted);
+	const running = turn.findIndex(({ field, value }) => field === "recallRunning" && value === true);
+	expect(errors).toEqual([]);
+	expect(running).toBeGreaterThanOrEqual(0);
+	// The ids follow their own flag within one push, and the turn ends with the scoring not running.
+	const ids = turn.slice(running).find(({ field }) => field === "recallIds");
+	expect(Number(ids?.value)).toBeGreaterThan(0);
+	expect(postedValues({ ...bus, updates: turn }, "recallRunning").at(-1)).toBe(false);
+});
+
+test("with the instruments switch off nothing crosses the bus, and recall still runs", async () => {
+	writeClassifierAgentConfig(agentDirectory, { jeffersonInstruments: false });
+	const bus: BusRecord = { registrations: [], updates: [], order: [] };
+	const probe: RecallProbe = { before: [], after: [] };
+	const { errors, faux, session } = await sessionHarness(
+		{ workDirectory, agentDirectory },
+		{ beforeTaiknr: [beforeProbe(probe)], afterTaiknr: [afterProbe(probe), busListener(bus)] },
+	);
+	probe.api?.setActiveTools(["big_out"]);
+	queueToolRun(faux);
+	await session.prompt("run it");
+	probe.api?.setActiveTools(["big_out", "noop"]);
+	guard.answer((ids) => Object.fromEntries(ids.map((id) => [id, 0.9])));
+	const calls = guard.requests.length;
+	queueNoopRun(faux);
+
+	await session.prompt("what did you see?");
+
+	expect(errors).toEqual([]);
+	expect(guard.requests.length).toBeGreaterThan(calls);
+	expect(bus.registrations).toEqual([]);
+	expect(bus.updates).toEqual([]);
+});
+
+test("the same flow with the switch on publishes the registration and the recall ids", async () => {
+	writeClassifierAgentConfig(agentDirectory, { jeffersonInstruments: true });
+	const bus: BusRecord = { registrations: [], updates: [], order: [] };
+	const probe: RecallProbe = { before: [], after: [] };
+	const { errors, faux, session } = await sessionHarness(
+		{ workDirectory, agentDirectory },
+		{ beforeTaiknr: [beforeProbe(probe)], afterTaiknr: [afterProbe(probe), busListener(bus)] },
+	);
+	probe.api?.setActiveTools(["big_out"]);
+	queueToolRun(faux);
+	await session.prompt("run it");
+	probe.api?.setActiveTools(["big_out", "noop"]);
+	guard.answer((ids) => Object.fromEntries(ids.map((id) => [id, 0.9])));
+	const calls = guard.requests.length;
+	queueNoopRun(faux);
+
+	await session.prompt("what did you see?");
+
+	expect(errors).toEqual([]);
+	expect(guard.requests.length).toBeGreaterThan(calls);
+	expect(bus.registrations).toHaveLength(1);
+	expect(postedValues(bus, "recallIds").some((value) => Number(value) > 0)).toBe(true);
 });
