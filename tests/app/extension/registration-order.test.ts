@@ -157,7 +157,7 @@ function drive() {
 		}
 	};
 
-	return { fake, summarizer, signals, requests, classify, dispatch, branch, assistantId, order, ctx };
+	return { fake, summarizer, signals, requests, classify, dispatch, branch, assistantId, order };
 }
 
 test("round-open cancels the summary in flight before the scorer reads the request", async () => {

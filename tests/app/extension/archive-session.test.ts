@@ -640,7 +640,7 @@ test("a recall turn re-posts the decision indicator, running with its ids and th
 	// The ids follow their own flag within one push, and the turn ends with the scoring not running.
 	const ids = turn.slice(running).find(({ field }) => field === "recallIds");
 	expect(Number(ids?.value)).toBeGreaterThan(0);
-	expect(postedValues({ ...bus, updates: turn }, "recallRunning").at(-1)).toBe(false);
+	expect(turn.filter(({ field }) => field === "recallRunning").at(-1)?.value).toBe(false);
 });
 
 test("with the instruments switch off nothing crosses the bus, and recall still runs", async () => {
