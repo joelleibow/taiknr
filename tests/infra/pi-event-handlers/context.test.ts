@@ -405,19 +405,31 @@ test("each of the five paths after the ready check reports the request's facts, 
 	const facts = () => ({
 		recalledIds: conversation.current().requestRecalledIds,
 		estimatedTokens: conversation.current().estimatedTokens,
+		thinkingLevel: conversation.current().requestThinkingLevel,
 	});
+	// Every path starts from an earlier request's facts, so a return that reported nothing leaves them.
+	const stale = (holder: typeof conversation) =>
+		holder.update((state) => ({
+			...state,
+			requestRecalledIds: ["stale"],
+			estimatedTokens: 9_999,
+			requestThinkingLevel: "high",
+		}));
 
 	// No user prompt.
-	await fire(context(), [CUSTOM]);
-	expect(facts()).toEqual({ recalledIds: [], estimatedTokens: undefined });
+	stale(conversation);
+	await fire(context(undefined, 200_000, 1_234), [CUSTOM]);
+	expect(facts()).toEqual({ recalledIds: [], estimatedTokens: 1_234, thinkingLevel: "off" });
 
 	// No window.
-	await fire(context(undefined, null), [prompt("why?")]);
-	expect(facts()).toEqual({ recalledIds: [], estimatedTokens: undefined });
+	stale(conversation);
+	await fire(context(undefined, null, 1_234), [prompt("why?")]);
+	expect(facts()).toEqual({ recalledIds: [], estimatedTokens: undefined, thinkingLevel: "off" });
 
 	// A budget of 0 or less: the window is smaller than the reserve.
-	await fire(context(undefined, 1), [prompt("why?")]);
-	expect(facts()).toEqual({ recalledIds: [], estimatedTokens: undefined });
+	stale(conversation);
+	await fire(context(undefined, 1, 1_234), [prompt("why?")]);
+	expect(facts()).toEqual({ recalledIds: [], estimatedTokens: 1_234, thinkingLevel: "off" });
 
 	// Recall appended nothing.
 	const {
@@ -431,8 +443,10 @@ test("each of the five paths after the ready check reports the request's facts, 
 			answers: answeredLow(classifyContext),
 		}),
 	});
-	await fireLow(contextLow(), [prompt("why?")]);
+	stale(conversationLow);
+	await fireLow(contextLow(undefined, 200_000, 1_234), [prompt("why?")]);
 	expect(conversationLow.current().requestRecalledIds).toEqual([]);
+	expect(conversationLow.current().estimatedTokens).toBe(1_234);
 
 	// The block appended.
 	const { fire: fireBlock, context: contextBlock, conversation: conversationBlock, item } = harness();
