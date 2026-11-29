@@ -1,10 +1,11 @@
 import { expect, test } from "vitest";
 import { createConversationStateHolder } from "../../src/app/extension/conversation-state-holder.js";
 import type { ArchivedItem } from "../../src/domain/archived-output.js";
-import { modelKey } from "../../src/domain/cache-liveness.js";
+import { modelKey, type WarmingPhase } from "../../src/domain/cache-liveness.js";
 import { type ConversationState, emptyState } from "../../src/domain/conversation-state.js";
 import type { PathEntry } from "../../src/domain/path-entry.js";
 import type { PreviousRequest } from "../../src/domain/request-facts.js";
+import type { ThinkingLevel } from "../../src/domain/thinking-level.js";
 import type { Usage } from "../../src/domain/usage.js";
 import { applyModelResponse } from "../../src/use-cases/apply-model-response.js";
 import type {
@@ -588,4 +589,55 @@ test("an unresolved model measures the size and records no write", () => {
 	const measured = conversation.current().pendingItems[0];
 	expect(measured.outputSize).toBe(1_500);
 	expect(measured.cacheWriteCost).toBeUndefined();
+});
+
+test("a request that stubbed an item is charged for the rewrite taiknr caused", () => {
+	const asking = assistant("r1", usageOf({ input: 0, output: 50, cacheRead: 10_000, cacheWrite: 0 }));
+	const answered = assistant("r2", usageOf({ input: 100, output: 20, cacheRead: 6_000, cacheWrite: 4_000 }));
+	const committed = item("c1", { outputSize: 1_500, stubSize: 20, stubbedAtTurn: 3 });
+	const state = seeded({
+		turnOrdinal: 3,
+		previousRequest: previousOf(asking, { heldBack: 0 }),
+		sigma: new Map([[modelKey(PROVIDER, MODEL_ID), 5_000]]),
+	});
+	const { conversation, deps } = harness(state, { path: [asking, answered] });
+
+	applyModelResponse({ entryId: "r2", items: [committed], eligibleIds: new Set(["c1"]), placement: null }, deps);
+
+	// The item committed after *p*, so the boundary is shaping and the block is alive: *p*'s prefix of
+	// 10,000 tokens less the 6,000 *x* read and the 1,480 its stub withheld moves 2,520 tokens from
+	// cacheWrite to cacheRead. No warmer ran, so nothing is credited.
+	expect(conversation.current().round.rewriteDollars).toBeCloseTo(-(2_520 * (3.75 - 0.3)) / 1e6, 9);
+});
+
+test("the warming decision is asked at p's prompt and the replayability at p's thinking level", () => {
+	const asking = assistant("r1", usageOf({ input: 0, output: 20, cacheRead: 10_000, cacheWrite: 0 }), {
+		timestampMs: 1_000,
+	});
+	const answered = assistant("r2", usageOf({ input: 100, output: 20, cacheRead: 9_000, cacheWrite: 0 }), {
+		timestampMs: 400_000,
+	});
+	const carried = item("a1", { outputSize: 1_500, stubSize: 20 });
+	const state = seeded({ previousRequest: previousOf(asking, { heldBack: 1_480, thinkingLevel: "high" }) });
+	const decisions: { promptSize: number; phase: WarmingPhase }[] = [];
+	const levels: ThinkingLevel[] = [];
+	const warming: CacheWarming = {
+		...idleWarming(),
+		decide: (_model, promptSize, phase) => {
+			decisions.push({ promptSize, phase });
+			return { action: "warm", warmCost: 0.01 };
+		},
+		replayable: (_model, level) => {
+			levels.push(level);
+			return true;
+		},
+	};
+	const { deps } = harness(state, { path: [asking, userMessage("u2", 300_000), answered], warming });
+
+	applyModelResponse({ entryId: "r2", items: [carried], eligibleIds: new Set(["a1"]), placement: null }, deps);
+
+	// pi's own lastPromptTokens is *p*'s prompt with its withheld tokens put back, and the level passed
+	// through pi's mapping is the one in force at *p*.
+	expect(decisions).toEqual([{ promptSize: 11_480, phase: "idle" }]);
+	expect(levels).toEqual(["high"]);
 });
