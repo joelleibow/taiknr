@@ -74,6 +74,16 @@ function cacheWarm(id: string, usage: Usage): PathEntry {
 	return { kind: "cacheWarm", id, usage };
 }
 
+/** A user message between two responses, which opens a round and moves the recall block. */
+function userMessage(id = "u2", timestampMs = 2_000): PathEntry {
+	return { kind: "user", id, timestampMs, omitted: false };
+}
+
+/** A custom message such as a subagent's notification, which opens no round of its own. */
+function customMessage(id = "c1", timestampMs = 2_000): PathEntry {
+	return { kind: "customMessage", id, timestampMs, omitted: false };
+}
+
 /** An archived item with the metrics a case reads. */
 function item(id: string, overrides: Partial<ArchivedItem> = {}): ArchivedItem {
 	return {
@@ -518,4 +528,46 @@ test("a compaction before the previous request stops the warmer's credit", () =>
 	applyModelResponse({ entryId: "r2", items: [carried], eligibleIds: new Set(["a1"]), placement: null }, deps);
 
 	expect(conversation.current().round.rewriteDollars).toBeLessThanOrEqual(0);
+});
+
+/**
+ * The three recall cases' one state: *p* carried the block for `a1`, *x* recalls the same item, *x*
+ * read 12,000 tokens against σ 5,000, and the item's output is 1,000 tokens.
+ */
+function recallCase(between: readonly PathEntry[]): number {
+	const asking = assistant("r1", usageOf({ input: 100, output: 50, cacheRead: 10_000, cacheWrite: 0 }));
+	const answered = assistant("r2", usageOf({ input: 100, output: 20, cacheRead: 12_000, cacheWrite: 0 }));
+	const recalled = item("a1", { outputSize: 1_000 });
+	const state = seeded({
+		previousRequest: previousOf(asking, { blockState: "cached", recalledIds: ["a1"] }),
+		requestRecalledIds: ["a1"],
+		sigma: new Map([[modelKey(PROVIDER, MODEL_ID), 5_000]]),
+	});
+	const { conversation, deps } = harness(state, { path: [asking, ...between, answered] });
+
+	applyModelResponse(
+		{
+			entryId: "r2",
+			items: [recalled],
+			eligibleIds: new Set(["a1"]),
+			placement: { carrierRead: null, block: "cached" },
+		},
+		deps,
+	);
+	return conversation.current().round.recallDollars;
+}
+
+test("a recall the previous request also carried, with nothing between, costs the read rate", () => {
+	// The same block, warm: 1,000 recalled tokens at the read rate of 0.3 per million.
+	expect(recallCase([])).toBeCloseTo(-0.0003, 9);
+});
+
+test("a recall after a user message is a new block and costs the write rate", () => {
+	expect(recallCase([userMessage()])).toBeCloseTo(-0.00375, 9);
+});
+
+test("a custom message between the responses does not move the block", () => {
+	// Recall attaches its block to the latest `role: "user"` message, and a custom message opens no
+	// round, so the block is still the same one *p* carried and bills in cacheRead.
+	expect(recallCase([customMessage()])).toBeCloseTo(-0.0003, 9);
 });

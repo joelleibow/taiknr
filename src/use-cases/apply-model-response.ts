@@ -199,7 +199,9 @@ export function applyModelResponse(intake: ResponseIntake, deps: ApplyModelRespo
 							previousBlock: previous?.blockState,
 							xRecalledIds: state.requestRecalledIds,
 							pRecalledIds: previous?.recalledIds ?? [],
-							userMessageBetween: stretch.some((entry) => entry.kind === "user" || entry.kind === "customMessage"),
+							// Only a user message moves the block: recall attaches it to the latest user message, and a
+							// custom message opens no round (design §4.4, §4.5).
+							userMessageBetween: stretch.some((entry) => entry.kind === "user"),
 							readAlive: answers.readAlive,
 						}),
 						price,
