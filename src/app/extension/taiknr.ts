@@ -26,6 +26,7 @@ import { createConversationStateHolder } from "./conversation-state-holder.js";
 import { createConversationSummaryState } from "./conversation-summary-state.js";
 import { createDisplayHolder } from "./display-holder.js";
 import { createGatedPi } from "./handler-gate.js";
+import { registerSessionCommand } from "./session-command.js";
 
 /**
  * Taiknr Pi extension entry point.
@@ -88,4 +89,5 @@ export default function taiknr(pi: ExtensionAPI): void {
 	registerRoundRecordSettledHandler(gatedPi, { conversation });
 	registerFiguresSettledHandler(gatedPi, { displays, conversation, store });
 	registerConversationSummaryShutdownHandler(gatedPi, summary);
+	registerSessionCommand(pi, { session, conversation, store });
 }
