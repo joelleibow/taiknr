@@ -311,6 +311,29 @@ test("D8 the rewrite moves from where the request billed its misses: its write, 
 	expect(plain.charge).toBeCloseTo(2.7, 10);
 });
 
+test("D8 a rewrite moved from the write takes the one-hour share in proportion", () => {
+	// The one-hour write is a share of the write, billed at 6 per million where the rest is 3.75.
+	const withOneHour: PriceFn = (value) => price(value) + ((value.cacheWrite1h ?? 0) * (6 - 3.75)) / 1_000_000;
+	const result = yTerm({
+		previousPrompt: 4_400_000,
+		previousHeldBack: 0,
+		usage: usage({ cacheRead: 4_000_000, cacheWrite: 1_000_000, cacheWrite1h: 500_000 }),
+		heldBack: 0,
+		cfAlive: true,
+		readAlive: true,
+		shaping: true,
+		warmerRan: false,
+		k: 0,
+		warmCost: 0,
+		unreadBlock: 0,
+		price: withOneHour,
+		scale: 1,
+	});
+
+	// 400,000 tokens move to the read rate, and half of them, 200,000, from the one-hour share.
+	expect(result.charge).toBeCloseTo((400_000 * (3.75 - 0.3) + 200_000 * (6 - 3.75)) / 1_000_000, 10);
+});
+
 test("D9 Y credits the refreshes the stubs spared and charges the rewrite the shaped prompt caused", () => {
 	const value = usage({ cacheRead: 4_000_000, cacheWrite: 1_000_000, costTotal: 0 });
 	const result = yTerm({

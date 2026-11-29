@@ -666,6 +666,35 @@ test("a round-start recall on a live cache is priced once: the terms are the cou
 	);
 });
 
+test("a recall block the request read from the cache stays in the rewrite", () => {
+	// A run a subagent's notification started after a settlement stubbed s1: the recall block is the same
+	// one p carried, and x read it warm, so it is no unread block and the rewrite keeps its tokens.
+	const asking = assistant("r1", usageOf({ input: 100, output: 50, cacheRead: 10_000, cacheWrite: 0 }));
+	const answered = assistant("r2", usageOf({ input: 10, output: 20, cacheRead: 8_000, cacheWrite: 2_000 }));
+	const stubbed = item("s1", { outputSize: 1_500, stubSize: 20, stubbedAtTurn: 5 });
+	const recalled = item("a1", { outputSize: 1_000, stubSize: 20, stubbedAtTurn: 1 });
+	const state = seeded({
+		turnOrdinal: 5,
+		previousRequest: previousOf(asking, { heldBack: -20, blockState: "cached", recalledIds: ["a1"] }),
+		requestRecalledIds: ["a1"],
+		sigma: new Map([[modelKey(PROVIDER, MODEL_ID), 5_000]]),
+	});
+	const { conversation, deps } = harness(state, { path: [asking, customMessage("n1"), answered] });
+
+	applyModelResponse(
+		{
+			entryId: "r2",
+			items: [stubbed, recalled],
+			eligibleIds: new Set(["s1", "a1"]),
+			placement: { carrierRead: null, block: "cached" },
+		},
+		deps,
+	);
+
+	// rewriteTokens = (10,100 − 20) − (8,000 + H(x) 1,460) = 620, moved from the write to the read rate.
+	expect(conversation.current().round.rewriteDollars).toBeCloseTo(-(620 * (3.75 - 0.3)) / 1_000_000, 12);
+});
+
 test("an unresolved model measures the size and records no write", () => {
 	const { asking, answered } = gatePath();
 	const pending = item("a1", { outputSize: 100, measured: false });
