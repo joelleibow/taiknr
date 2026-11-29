@@ -37,8 +37,10 @@ export function catR(input: {
 	readAlive: boolean;
 }): UsageCategory {
 	if (input.block === "uncached") return "input";
+	// A null block state was not located in a recorded placement, and design §4.5 takes it as cached.
+	const previousCached = input.previousBlock === "cached" || input.previousBlock === null;
 	const sameBlock =
-		input.previousBlock === "cached" &&
+		previousCached &&
 		!input.userMessageBetween &&
 		input.xRecalledIds.length === input.pRecalledIds.length &&
 		input.xRecalledIds.every((id, index) => id === input.pRecalledIds[index]);

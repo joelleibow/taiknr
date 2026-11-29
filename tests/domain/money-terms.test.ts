@@ -153,6 +153,19 @@ test("D5 a null placement is priced as a cached block", () => {
 	).toBe("cacheRead");
 });
 
+test("D5 a null placement whose last priced request carried the same block, warm, takes the read rate", () => {
+	expect(
+		catR({
+			block: null,
+			previousBlock: null,
+			xRecalledIds: ["a1b2c3d4"],
+			pRecalledIds: ["a1b2c3d4"],
+			userMessageBetween: false,
+			readAlive: true,
+		}),
+	).toBe("cacheRead");
+});
+
 test("D5 a null placement with no observed previous block takes the write rate", () => {
 	expect(
 		catR({
