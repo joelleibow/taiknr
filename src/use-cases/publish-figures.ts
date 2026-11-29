@@ -7,6 +7,23 @@ import { meanActiveTurns } from "../domain/stub-lifetime.js";
 import type { ArchiveStore, ConversationStateHolder, DisplayHolder, FigureReadings, FigureSet } from "./ports.js";
 
 /**
+ * The first reading the figures cannot be worked out from — one that is not a finite, non-negative
+ * number, with an unknown count (`null`) not being one — or undefined when every one is usable.
+ */
+function refusedReading(readings: FigureReadings): { name: string; value: number } | undefined {
+	const candidates: readonly (readonly [string, number | null])[] = [
+		["context.tokens", readings.context.tokens],
+		["piTotal.tokens", readings.piTotal.tokens],
+		["piTotal.costDollars", readings.piTotal.costDollars],
+	];
+	for (const [name, value] of candidates) {
+		if (value === null) continue;
+		if (!Number.isFinite(value) || value < 0) return { name, value };
+	}
+	return undefined;
+}
+
+/**
  * The figure set's one composition, which the report calls too: every figure §3.9 lists, built from
  * the readings a publishing registrar hands over unevaluated and the state's own terms. The turn
  * figure is the previous request's held-back figure when the group is observed, and the carried
@@ -17,6 +34,12 @@ export function composeFigures(
 	state: ConversationState,
 	items: readonly ArchivedItem[],
 ): FigureSet {
+	const refused = refusedReading(readings);
+	if (refused !== undefined) {
+		throw new Error(
+			`taiknr cannot work out its figures: ${refused.name} is ${refused.value}, not a finite, non-negative number`,
+		);
+	}
 	const views = itemViews(items, readings.eligibleIds, state.marks);
 	const counted = census(views);
 	const context = contextFigure(readings.context.tokens, readings.context.window);

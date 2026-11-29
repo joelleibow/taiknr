@@ -165,6 +165,37 @@ test("a reading that throws leaves the last pushed figures standing", () => {
 	expect(figures).toEqual([first]);
 });
 
+test("a pi total that is not a finite number is refused before anything is pushed, naming the reading", () => {
+	const { display, figures } = recordingDisplay();
+	const displays = createDisplayHolder();
+	displays.install(display);
+	const conversation = createConversationStateHolder();
+	const store = new InMemoryArchiveStore();
+	publishFigures(() => readingsOf([]), { displays, conversation, store });
+	const first = figures[0];
+
+	expect(() => publishFigures(() => readingsOf([], Number.NaN), { displays, conversation, store })).toThrow(
+		"piTotal.costDollars is NaN",
+	);
+	expect(figures).toEqual([first]);
+});
+
+test("a context count that is not a finite number is refused, and an unknown one is not", () => {
+	expect(() =>
+		composeFigures(
+			{ ...readingsOf([]), context: { tokens: Number.POSITIVE_INFINITY, window: 200_000 } },
+			emptyState(),
+			[],
+		),
+	).toThrow("context.tokens is Infinity");
+
+	expect(composeFigures(readingsOf([]), emptyState(), []).contextTokens).toBe(0);
+});
+
+test("a negative reading is refused, and pi's token total is refused before its cost", () => {
+	expect(() => composeFigures(readingsOf([], -1, -1), emptyState(), [])).toThrow("piTotal.tokens is -1");
+});
+
 test("the indicator push carries the decision's own two figures and no figure set", () => {
 	const { display, figures, indicators } = recordingDisplay();
 	const displays = createDisplayHolder();

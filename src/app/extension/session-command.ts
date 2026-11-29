@@ -87,14 +87,21 @@ export function registerSessionCommand(
 				ctx.ui.notify(inactiveLine(deps.session), "warning");
 				return;
 			}
-			const report = buildSessionReport(
-				{
-					eligibleIds: readEligibleArchivedIds(ctx.sessionManager.getBranch()),
-					context: readContextUsage(ctx),
-					piTotal: readPiTotal(ctx),
-				},
-				{ conversation: deps.conversation, store: deps.store, pricing: createPiPricingAdapter(ctx) },
-			);
+			let report: SessionReport;
+			try {
+				report = buildSessionReport(
+					{
+						eligibleIds: readEligibleArchivedIds(ctx.sessionManager.getBranch()),
+						context: readContextUsage(ctx),
+						piTotal: readPiTotal(ctx),
+					},
+					{ conversation: deps.conversation, store: deps.store, pricing: createPiPricingAdapter(ctx) },
+				);
+			} catch (cause) {
+				const message = cause instanceof Error ? cause.message : String(cause);
+				ctx.ui.notify(`taiknr could not build the report: ${message}`, "warning");
+				return;
+			}
 			ctx.ui.notify(renderReport(report), "info");
 		},
 	});

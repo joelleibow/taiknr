@@ -1,4 +1,4 @@
-import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionCommandContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { expect, test } from "vitest";
 import { createConversationStateHolder } from "../../../src/app/extension/conversation-state-holder.js";
 import { registerSessionCommand } from "../../../src/app/extension/session-command.js";
@@ -32,11 +32,44 @@ function sessionOf(kind: "ready" | "off" | "rejected" | "unresolved") {
 	return session;
 }
 
+/** An assistant branch entry whose reported total cost is the one a case seeds. */
+function assistantEntry(id: string, costTotal: number): SessionEntry {
+	return {
+		id,
+		parentId: null,
+		timestamp: "2026-01-01T00:00:00.000Z",
+		type: "message",
+		message: {
+			role: "assistant",
+			content: [{ type: "text", text: "ok" }],
+			api: "anthropic-messages",
+			provider: "anthropic",
+			model: "claude-opus-5-5",
+			usage: {
+				input: 0,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 0,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: costTotal },
+			},
+			stopReason: "stop",
+			timestamp: 0,
+		},
+	};
+}
+
 /**
  * The command registered over a fake host, with the state a case seeds. `notified` records every
  * notify call, so a case can assert the count, the channel and the text.
  */
-function harness(options: { kind?: "ready" | "off" | "rejected" | "unresolved"; round?: { heldBack?: number } } = {}) {
+function harness(
+	options: {
+		kind?: "ready" | "off" | "rejected" | "unresolved";
+		round?: { heldBack?: number };
+		branch?: SessionEntry[];
+	} = {},
+) {
 	const fake = createFakePi();
 	const session = sessionOf(options.kind ?? SESSION);
 	const conversation = createConversationStateHolder();
@@ -49,6 +82,7 @@ function harness(options: { kind?: "ready" | "off" | "rejected" | "unresolved"; 
 	const ctx = createContextStub({
 		cwd: "/work",
 		trusted: false,
+		branch: options.branch,
 		notify: (message, type) => notified.push({ message, type }),
 	}) as unknown as ExtensionCommandContext;
 	const handler = (fake.commands[0]?.options as { handler: CommandHandler } | undefined)?.handler;
@@ -117,6 +151,20 @@ test("a round still streaming is read from the accrual, so its held back figure 
 	await run("session");
 
 	expect(notified[0]?.message).toContain("tokens held back over the conversation: 1480");
+});
+
+test("a pi total that cannot be read answers with one warning naming it, and no report", async () => {
+	const { notified, run } = harness({ branch: [assistantEntry("r1", Number.NaN)] });
+
+	await run("session");
+
+	expect(notified).toEqual([
+		{
+			message:
+				"taiknr could not build the report: taiknr cannot work out its figures: piTotal.costDollars is NaN, not a finite, non-negative number",
+			type: "warning",
+		},
+	]);
 });
 
 test("a negative saving renders Joel's sentence word for word, with the sign after the dollar", async () => {
