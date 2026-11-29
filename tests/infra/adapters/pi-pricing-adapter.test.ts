@@ -100,7 +100,6 @@ test("a listed model's rates are its base four, not a tier's", () => {
 	if (lookup.kind !== "resolved") return;
 	expect(lookup.priced).toBe(true);
 	expect(lookup.rates).toEqual({ input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 });
-	expect(adapter.rates(lookup.model)).toEqual({ input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 });
 });
 
 test("a classifier call's model is looked up as a classifier", () => {

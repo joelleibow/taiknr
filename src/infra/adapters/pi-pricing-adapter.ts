@@ -45,8 +45,8 @@ function toPiUsage(usage: Usage): PiUsage {
 }
 
 /**
- * The pricing port over pi's catalog: a named model's base four rates, a usage's price at a bound
- * model, and a lookup that tells an unresolved model from a resolved one with no listed price. A
+ * The pricing port over pi's catalog: a usage's price at a bound model, and a lookup that tells an
+ * unresolved model from a resolved one with no listed price. A
  * chat call's model comes through `find`, a classifier's through `findOfType`, and the two are pi's
  * own members. The persisted cost stays the usage's own `costTotal`, so nothing here bills a total.
  */
@@ -61,6 +61,5 @@ export function createPiPricingAdapter(ctx: ExtensionContext): Pricing {
 			return { kind: "resolved", model: handleOf(found), rates, priced: isPriced(rates) };
 		},
 		price: (usage, model): number => calculateCost(modelOf(model), toPiUsage(usage)).total,
-		rates: (model): Rates => baseRates(modelOf(model)),
 	};
 }

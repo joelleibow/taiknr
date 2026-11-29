@@ -6,7 +6,7 @@ import type { Usage } from "./usage.js";
  * price function the caller binds to a model. Nothing here reads a host type or a store.
  */
 
-/** A model's base catalog rates per million tokens: the four `cat_S` reads. */
+/** A model's base catalog rates per million tokens, as the pricing port's lookup answers them. */
 export interface Rates {
 	input: number;
 	output: number;
@@ -20,14 +20,25 @@ export type UsageCategory = "input" | "cacheRead" | "cacheWrite";
 /** pi's own price for a usage at a bound model; a copy is priced, so the argument is never mutated. */
 export type PriceFn = (usage: Usage) => number;
 
-/** The category a withheld token would have billed in: the read rate when the cache was alive. */
-export function catS(cfAlive: boolean, rates: Rates): UsageCategory {
-	if (cfAlive) return "cacheRead";
-	if (rates.cacheWrite > 0) return "cacheWrite";
-	return "input";
+/**
+ * The category a token that missed the cache billed in: what the request itself reported, never the
+ * catalog's write rate. A route with no cache-write count leaves `cacheWrite` at 0 and its misses
+ * land in `input`, so a route that lists a write rate it never bills is priced as the input it paid.
+ */
+export function missCategory(usage: Usage): UsageCategory {
+	return usage.cacheWrite > 0 ? "cacheWrite" : "input";
 }
 
-/** The category a recall block bills in, from where it landed and what the last priced request carried. */
+/** The category a withheld token would have billed in: the read rate when the cache was alive. */
+export function catS(cfAlive: boolean, usage: Usage): UsageCategory {
+	return cfAlive ? "cacheRead" : missCategory(usage);
+}
+
+/**
+ * The category a recall block bills in, from where it landed and what the last priced request carried: a
+ * block the request read from the cache takes the read rate, and one it did not takes the category the
+ * request billed its misses in.
+ */
 export function catR(input: {
 	block: RecallBlockState;
 	previousBlock: RecallBlockState | undefined;
@@ -35,6 +46,7 @@ export function catR(input: {
 	pRecalledIds: readonly string[];
 	userMessageBetween: boolean;
 	readAlive: boolean;
+	usage: Usage;
 }): UsageCategory {
 	if (input.block === "uncached") return "input";
 	// A null block state was not located in a recorded placement, and design §4.5 takes it as cached.
@@ -45,7 +57,7 @@ export function catR(input: {
 		input.xRecalledIds.length === input.pRecalledIds.length &&
 		input.xRecalledIds.every((id, index) => id === input.pRecalledIds[index]);
 	if (sameBlock && input.readAlive) return "cacheRead";
-	return "cacheWrite";
+	return missCategory(input.usage);
 }
 
 /** The scale a billed cost is divided by: the reported cost over the price, or 1 when the price is 0. */
@@ -78,22 +90,24 @@ export function yTerm(input: {
 	warmerRan: boolean;
 	k: number;
 	warmCost: number;
-	writeCategory: UsageCategory;
+	unreadBlock: number;
 	price: PriceFn;
 	scale: number;
 }): { credit: number; charge: number; y: number } {
+	const writeCategory = missCategory(input.usage);
+	// The recall block's tokens *x* did not read are Z's, so the rewrite leaves them out.
 	const rewriteTokens = Math.max(
 		0,
-		input.previousPrompt + input.previousHeldBack - (input.usage.cacheRead + input.heldBack),
+		input.previousPrompt + input.previousHeldBack - (input.usage.cacheRead + input.heldBack) - input.unreadBlock,
 	);
 	const credit = input.warmerRan ? input.k * input.warmCost : 0;
-	const moved = Math.min(rewriteTokens, input.usage[input.writeCategory]);
+	const moved = Math.min(rewriteTokens, input.usage[writeCategory]);
 	const movedUsage: Usage = {
 		...input.usage,
 		cacheRead: input.usage.cacheRead + moved,
-		[input.writeCategory]: input.usage[input.writeCategory] - moved,
+		[writeCategory]: input.usage[writeCategory] - moved,
 	};
-	if (input.writeCategory === "cacheWrite" && input.usage.cacheWrite > 0 && input.usage.cacheWrite1h !== undefined) {
+	if (writeCategory === "cacheWrite" && input.usage.cacheWrite > 0 && input.usage.cacheWrite1h !== undefined) {
 		movedUsage.cacheWrite1h = input.usage.cacheWrite1h - moved * (input.usage.cacheWrite1h / input.usage.cacheWrite);
 	}
 	const charge =

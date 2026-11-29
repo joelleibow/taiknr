@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import {
 	catR,
 	catS,
+	missCategory,
 	netOf,
 	type PriceFn,
 	type Rates,
@@ -20,6 +21,9 @@ function usage(overrides: Partial<Usage> = {}): Usage {
 	return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costTotal: 0, ...overrides };
 }
 
+/** A usage whose request reported a cache write. */
+const WROTE = { cacheWrite: 1_000 };
+
 /** pi's own price for a usage at the fixed rates, per million tokens. */
 const price: PriceFn = (value) =>
 	(value.input * RATES.input +
@@ -36,16 +40,21 @@ test("D1 the scale is the reported cost over the price, and 1 when the price is 
 	expect(scaleOf(usage(), price)).toBe(1);
 });
 
+test("D2 a token the request reported writing bills as a cache write", () => {
+	expect(missCategory(usage(WROTE))).toBe("cacheWrite");
+});
+
+test("D2 a token the request reported no write for bills as input, whatever the catalog lists", () => {
+	expect(missCategory(usage({ input: 12_387, cacheRead: 15_434 }))).toBe("input");
+});
+
 test("D2 a withheld token takes the read rate when the counterfactual cache was alive", () => {
-	expect(catS(true, RATES)).toBe("cacheRead");
+	expect(catS(true, usage(WROTE))).toBe("cacheRead");
 });
 
-test("D2 a cold cache takes the write rate when the model charges for a write", () => {
-	expect(catS(false, RATES)).toBe("cacheWrite");
-});
-
-test("D2 a route with no write premium takes the input rate", () => {
-	expect(catS(false, { ...RATES, cacheWrite: 0 })).toBe("input");
+test("D2 a cold cache's withheld token takes the category the request reported", () => {
+	expect(catS(false, usage(WROTE))).toBe("cacheWrite");
+	expect(catS(false, usage({ input: 12_387 }))).toBe("input");
 });
 
 test("D3 X is the usage with the withheld tokens in their category, less the usage's own price", () => {
@@ -71,6 +80,7 @@ test("D4 a cached block that is the same block the last request carried, warm, t
 			pRecalledIds: ["a1b2c3d4"],
 			userMessageBetween: false,
 			readAlive: true,
+			usage: usage(WROTE),
 		}),
 	).toBe("cacheRead");
 });
@@ -84,6 +94,7 @@ test("D4 a cached block new to the last request takes the write rate", () => {
 			pRecalledIds: [],
 			userMessageBetween: false,
 			readAlive: true,
+			usage: usage(WROTE),
 		}),
 	).toBe("cacheWrite");
 });
@@ -97,6 +108,7 @@ test("D4 a cached block changed in place takes the write rate", () => {
 			pRecalledIds: ["a1b2c3d4", "e5f6a7b8"],
 			userMessageBetween: false,
 			readAlive: true,
+			usage: usage(WROTE),
 		}),
 	).toBe("cacheWrite");
 });
@@ -110,6 +122,7 @@ test("D4 a cached block on a cold request takes the write rate", () => {
 			pRecalledIds: ["a1b2c3d4"],
 			userMessageBetween: false,
 			readAlive: false,
+			usage: usage(WROTE),
 		}),
 	).toBe("cacheWrite");
 });
@@ -123,6 +136,7 @@ test("D4 a cached block after a user message takes the write rate", () => {
 			pRecalledIds: ["a1b2c3d4"],
 			userMessageBetween: true,
 			readAlive: true,
+			usage: usage(WROTE),
 		}),
 	).toBe("cacheWrite");
 });
@@ -136,6 +150,21 @@ test("D4 an uncached block takes the input rate", () => {
 			pRecalledIds: [],
 			userMessageBetween: false,
 			readAlive: true,
+			usage: usage(WROTE),
+		}),
+	).toBe("input");
+});
+
+test("D4 a block new to the last request bills as input on a route that reports no write", () => {
+	expect(
+		catR({
+			block: null,
+			previousBlock: null,
+			xRecalledIds: ["a1b2c3d4"],
+			pRecalledIds: [],
+			userMessageBetween: true,
+			readAlive: true,
+			usage: usage({ input: 6_827, cacheRead: 32_566 }),
 		}),
 	).toBe("input");
 });
@@ -149,6 +178,7 @@ test("D5 a null placement is priced as a cached block", () => {
 			pRecalledIds: ["a1b2c3d4"],
 			userMessageBetween: false,
 			readAlive: true,
+			usage: usage(WROTE),
 		}),
 	).toBe("cacheRead");
 });
@@ -162,6 +192,7 @@ test("D5 a null placement whose last priced request carried the same block, warm
 			pRecalledIds: ["a1b2c3d4"],
 			userMessageBetween: false,
 			readAlive: true,
+			usage: usage(WROTE),
 		}),
 	).toBe("cacheRead");
 });
@@ -175,6 +206,7 @@ test("D5 a null placement with no observed previous block takes the write rate",
 			pRecalledIds: [],
 			userMessageBetween: false,
 			readAlive: true,
+			usage: usage(WROTE),
 		}),
 	).toBe("cacheWrite");
 });
@@ -212,7 +244,7 @@ test("D7 a rewrite's tokens are the prefix the counterfactual had cached, less w
 		warmerRan: false,
 		k: 0,
 		warmCost: 0,
-		writeCategory: "cacheWrite",
+		unreadBlock: 0,
 		price,
 		scale: 1,
 	});
@@ -233,7 +265,7 @@ test("D7 a shaped request with a live cache carries no charge", () => {
 		warmerRan: false,
 		k: 0,
 		warmCost: 0,
-		writeCategory: "cacheWrite",
+		unreadBlock: 0,
 		price,
 		scale: 1,
 	});
@@ -241,12 +273,13 @@ test("D7 a shaped request with a live cache carries no charge", () => {
 	expect(result.charge).toBe(0);
 });
 
-test("D8 the write category is the model's write rate when it charges one, and input when it does not", () => {
-	const value = usage({ cacheRead: 4_000_000, cacheWrite: 1_000_000, costTotal: 0 });
-	const charged = yTerm({
+test("D8 the rewrite moves from where the request billed its misses: its write, or plain input", () => {
+	const wrote = usage({ cacheRead: 4_000_000, cacheWrite: 1_000_000, costTotal: 0 });
+	const billed = usage({ cacheRead: 4_000_000, input: 1_000_000, costTotal: 0 });
+	const written = yTerm({
 		previousPrompt: 10_000_000,
 		previousHeldBack: 0,
-		usage: value,
+		usage: wrote,
 		heldBack: 0,
 		cfAlive: true,
 		readAlive: false,
@@ -254,28 +287,28 @@ test("D8 the write category is the model's write rate when it charges one, and i
 		warmerRan: false,
 		k: 0,
 		warmCost: 0,
-		writeCategory: "cacheWrite",
+		unreadBlock: 0,
 		price,
 		scale: 1,
 	});
 	const plain = yTerm({
 		previousPrompt: 10_000_000,
 		previousHeldBack: 0,
-		usage: value,
+		usage: billed,
 		heldBack: 0,
-		cfAlive: false,
+		cfAlive: true,
 		readAlive: false,
 		shaping: true,
 		warmerRan: false,
 		k: 0,
 		warmCost: 0,
-		writeCategory: "input",
+		unreadBlock: 0,
 		price,
 		scale: 1,
 	});
 
-	expect(charged.charge).toBeGreaterThan(0);
-	expect(plain.charge).toBe(0);
+	expect(written.charge).toBeCloseTo(3.45, 10);
+	expect(plain.charge).toBeCloseTo(2.7, 10);
 });
 
 test("D9 Y credits the refreshes the stubs spared and charges the rewrite the shaped prompt caused", () => {
@@ -291,7 +324,7 @@ test("D9 Y credits the refreshes the stubs spared and charges the rewrite the sh
 		warmerRan: true,
 		k: 2,
 		warmCost: 0.002,
-		writeCategory: "cacheWrite",
+		unreadBlock: 0,
 		price,
 		scale: 1,
 	});
@@ -314,7 +347,7 @@ test("D10 a request that was cold anyway carries neither a credit nor a charge",
 		warmerRan: false,
 		k: 0,
 		warmCost: 0,
-		writeCategory: "cacheWrite",
+		unreadBlock: 0,
 		price,
 		scale: 1,
 	});
@@ -322,6 +355,30 @@ test("D10 a request that was cold anyway carries neither a credit nor a charge",
 	expect(result.credit).toBe(0);
 	expect(result.charge).toBe(0);
 	expect(result.y).toBe(0);
+});
+
+test("a recall block the request did not read is Z's, not a rewrite", () => {
+	const value = usage({ input: 10, cacheRead: 10_100, cacheWrite: 1_070, costTotal: 0 });
+	const term = (unreadBlock: number) =>
+		yTerm({
+			previousPrompt: 10_100,
+			previousHeldBack: 2_460,
+			usage: value,
+			heldBack: 1_460,
+			cfAlive: true,
+			readAlive: true,
+			shaping: true,
+			warmerRan: false,
+			k: 0,
+			warmCost: 0,
+			unreadBlock,
+			price,
+			scale: 1,
+		});
+
+	// The block's tokens x did not read are Z's: taken out of the rewrite, the charge is 0.
+	expect(term(1_000).charge).toBe(0);
+	expect(term(0).charge).toBeCloseTo(0.00345, 10);
 });
 
 test("D11 the net is the three terms' sum and a negative reading is not clamped", () => {

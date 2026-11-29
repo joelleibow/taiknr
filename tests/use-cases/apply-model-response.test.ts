@@ -147,7 +147,6 @@ function scriptedPricing(resolved: boolean) {
 			priced.push(usage);
 			return priceOf(usage);
 		},
-		rates: () => RATES,
 	};
 	return { port, priced, finds };
 }
@@ -548,11 +547,12 @@ test("the same run with no compaction takes the warmer's credit", () => {
 
 /**
  * The three recall cases' one state: *p* carried the block for `a1`, *x* recalls the same item, *x*
- * read 12,000 tokens against σ 5,000, and the item's output is 1,000 tokens.
+ * read 12,000 tokens against σ 5,000, and the item's output is 1,000 tokens. *x* wrote 1,100 tokens
+ * unless a case says its route reported none.
  */
-function recallCase(between: readonly PathEntry[]): number {
+function recallCase(between: readonly PathEntry[], wrote = 1_100): number {
 	const asking = assistant("r1", usageOf({ input: 100, output: 50, cacheRead: 10_000, cacheWrite: 0 }));
-	const answered = assistant("r2", usageOf({ input: 100, output: 20, cacheRead: 12_000, cacheWrite: 0 }));
+	const answered = assistant("r2", usageOf({ input: 100, output: 20, cacheRead: 12_000, cacheWrite: wrote }));
 	const recalled = item("a1", { outputSize: 1_000 });
 	const state = seeded({
 		previousRequest: previousOf(asking, { blockState: "cached", recalledIds: ["a1"] }),
@@ -586,6 +586,84 @@ test("a custom message between the responses does not move the block", () => {
 	// Recall attaches its block to the latest `role: "user"` message, and a custom message opens no
 	// round, so the block is still the same one *p* carried and bills in cacheRead.
 	expect(recallCase([customMessage()])).toBeCloseTo(-0.0003, 9);
+});
+
+test("a new block on a route that reports no write costs the input rate", () => {
+	// The route bills its misses as plain input, so the block's 1,000 tokens cost 3, not the catalog's
+	// 3.75 a write is listed at.
+	expect(recallCase([userMessage()], 0)).toBeCloseTo(-0.003, 9);
+});
+
+test("a rewrite on a route that bills its misses as input is charged at the input rate", () => {
+	const asking = assistant("r1", usageOf({ input: 2_998, output: 2_589, cacheRead: 108_381, cacheWrite: 0 }));
+	const answered = assistant("r2", usageOf({ input: 12_387, output: 245, cacheRead: 15_434, cacheWrite: 0 }), {
+		timestampMs: 305_000,
+	});
+	const committed = item("c1", { outputSize: 74_000, stubSize: 78, stubbedAtTurn: 13 });
+	const state = seeded({
+		turnOrdinal: 13,
+		previousRequest: previousOf(asking),
+		sigma: new Map([[modelKey(PROVIDER, MODEL_ID), 8_741]]),
+	});
+	const { conversation, deps } = harness(state, {
+		path: [asking, userMessage("u2", 300_000), answered],
+	});
+
+	applyModelResponse({ entryId: "r2", items: [committed], eligibleIds: new Set(["c1"]), placement: null }, deps);
+
+	// The request reported no cache write, so its 12,387 missed tokens moved at the input rate it paid.
+	expect(conversation.current().round.rewriteDollars).toBeCloseTo(-(12_387 * 2.7) / 1e6, 9);
+});
+
+test("withheld tokens on a cold cache bill as input on a route that reports no write", () => {
+	const answered = assistant("r1", usageOf({ input: 20_000, output: 20, cacheRead: 0, cacheWrite: 0 }));
+	const carried = item("c1", { outputSize: 1_500, stubSize: 20 });
+	const state = seeded({ sigma: new Map([[modelKey(PROVIDER, MODEL_ID), 5_000]]) });
+	const { conversation, deps } = harness(state, { path: [answered] });
+
+	applyModelResponse({ entryId: "r1", items: [carried], eligibleIds: new Set(["c1"]), placement: null }, deps);
+
+	// The dead cache's 1,480 withheld tokens are priced at the input rate the request paid.
+	expect(conversation.current().round.stubSavingDollars).toBeCloseTo((1_480 * 3) / 1e6, 9);
+});
+
+test("a round-start recall on a live cache is priced once: the terms are the counterfactual's price less the request's", () => {
+	const asking = assistant("r1", usageOf({ input: 100, output: 50, cacheRead: 10_000, cacheWrite: 0 }));
+	const answered = assistant("r2", usageOf({ input: 10, output: 20, cacheRead: 10_100, cacheWrite: 1_070 }), {
+		timestampMs: 305_000,
+	});
+	const carried = item("c1", { outputSize: 1_500, stubSize: 20, stubbedAtTurn: 1 });
+	const recalled = item("a1", { outputSize: 1_000, stubSize: 20, stubbedAtTurn: 1 });
+	const state = seeded({
+		turnOrdinal: 5,
+		previousRequest: previousOf(asking, { heldBack: 2_460 }),
+		requestRecalledIds: ["a1"],
+		sigma: new Map([[modelKey(PROVIDER, MODEL_ID), 5_000]]),
+	});
+	const { conversation, deps } = harness(state, {
+		path: [asking, userMessage("u2", 300_000), answered],
+	});
+
+	applyModelResponse(
+		{
+			entryId: "r2",
+			items: [carried, recalled],
+			eligibleIds: new Set(["c1", "a1"]),
+			placement: { carrierRead: null, block: "cached" },
+		},
+		deps,
+	);
+
+	const round = conversation.current().round;
+	// X is over S(x) alone, so the block's 980 tokens are not priced twice; Z prices the block once, and
+	// the rewrite leaves the block's 1,000 tokens out.
+	expect(round.stubSavingDollars).toBeCloseTo((2_460 * 0.3) / 1e6, 9);
+	expect(round.rewriteDollars).toBeCloseTo(0, 9);
+	expect(round.recallDollars).toBeCloseTo(-(1_000 * 3.75) / 1e6, 9);
+	expect(round.stubSavingDollars + round.rewriteDollars + round.recallDollars).toBeCloseTo(
+		priceOf(usageOf({ input: 10, output: 20, cacheRead: 12_560, cacheWrite: 70 })) - priceOf(answered.usage),
+		9,
+	);
 });
 
 test("an unresolved model measures the size and records no write", () => {

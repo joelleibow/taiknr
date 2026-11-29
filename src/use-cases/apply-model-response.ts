@@ -108,7 +108,6 @@ export function applyModelResponse(intake: ResponseIntake, deps: ApplyModelRespo
 		deps.unresolvedModel.notifyOnce(`taiknr could not price a response. provider=${x.provider} model=${x.model}`);
 	}
 	const price = (usage: Usage): number => (resolved === undefined ? 0 : deps.pricing.price(usage, resolved.model));
-	const rates = resolved === undefined ? undefined : deps.pricing.rates(resolved.model);
 
 	deps.conversation.update((state) => {
 		const previous = state.previousRequest;
@@ -185,14 +184,15 @@ export function applyModelResponse(intake: ResponseIntake, deps: ApplyModelRespo
 		const warmCost = decision.warmCost;
 		const refresh = attributeRefreshes(stretch);
 
-		// X: the withheld tokens priced in their category, at the model that served *x*.
+		// X: the withheld tokens priced in their category, at the model that served *x*. A response's X is
+		// over S(x) alone: Z prices its recall block, so the block stays out of X.
 		const xValue =
-			rates === undefined
+			resolved === undefined
 				? 0
 				: xTerm({
 						usage: x.usage,
-						heldBack,
-						category: catS(answers.cfAlive, rates),
+						heldBack: turnHeldBack(views, []),
+						category: catS(answers.cfAlive, x.usage),
 						price,
 						scale: scaleOf(x.usage, price),
 					});
@@ -202,22 +202,24 @@ export function applyModelResponse(intake: ResponseIntake, deps: ApplyModelRespo
 			const item = intake.items.find((candidate) => candidate.id === id);
 			return item === undefined ? [] : [item];
 		});
+		const blockCategory = catR({
+			block: intake.placement?.block ?? null,
+			previousBlock: previous?.blockState,
+			xRecalledIds: state.requestRecalledIds,
+			pRecalledIds: previous?.recalledIds ?? [],
+			// Only a user message moves the block: recall attaches it to the latest user message, and a
+			// custom message opens no round (design §4.4, §4.5).
+			userMessageBetween: stretch.some((entry) => entry.kind === "user"),
+			readAlive: answers.readAlive,
+			usage: x.usage,
+		});
 		const zValue =
-			rates === undefined
+			resolved === undefined
 				? 0
 				: zTerm({
 						usage: x.usage,
 						recalled,
-						category: catR({
-							block: intake.placement?.block ?? null,
-							previousBlock: previous?.blockState,
-							xRecalledIds: state.requestRecalledIds,
-							pRecalledIds: previous?.recalledIds ?? [],
-							// Only a user message moves the block: recall attaches it to the latest user message, and a
-							// custom message opens no round (design §4.4, §4.5).
-							userMessageBetween: stretch.some((entry) => entry.kind === "user"),
-							readAlive: answers.readAlive,
-						}),
+						category: blockCategory,
 						price,
 						scale: scaleOf(x.usage, price),
 					});
@@ -228,8 +230,10 @@ export function applyModelResponse(intake: ResponseIntake, deps: ApplyModelRespo
 			previous.provider === x.provider &&
 			previous.model === x.model &&
 			!stretch.some((entry) => entry.kind === "compaction");
+		// The block's tokens *x* did not read are Z's, so the rewrite leaves them out.
+		const unreadBlock = blockCategory === "cacheRead" ? 0 : recalled.reduce((sum, item) => sum + item.outputSize, 0);
 		const yValue =
-			rates === undefined || !yInDomain
+			resolved === undefined || !yInDomain
 				? 0
 				: yTerm({
 						previousPrompt: prompt(previous.usage),
@@ -242,18 +246,17 @@ export function applyModelResponse(intake: ResponseIntake, deps: ApplyModelRespo
 						warmerRan: answers.warmerRan,
 						k: answers.k,
 						warmCost,
-						writeCategory: rates.cacheWrite > 0 ? "cacheWrite" : "input",
+						unreadBlock,
 						price,
 						scale: scaleOf(x.usage, price),
 					}).y;
 
 		// The refreshes replaying *p*, priced at *p*'s model with *H(p)*, against σ_p.
 		const pLookup = previous === undefined ? undefined : deps.pricing.find("chat", previous.provider, previous.model);
-		const pRates = pLookup?.kind === "resolved" ? deps.pricing.rates(pLookup.model) : undefined;
 		const pPrice = (usage: Usage): number =>
 			pLookup?.kind === "resolved" ? deps.pricing.price(usage, pLookup.model) : 0;
 		const replayingP =
-			previous === undefined || pRates === undefined
+			previous === undefined || pLookup?.kind !== "resolved"
 				? 0
 				: refresh.replaysP.reduce(
 						(sum, entry) =>
@@ -261,7 +264,7 @@ export function applyModelResponse(intake: ResponseIntake, deps: ApplyModelRespo
 							xTerm({
 								usage: entry.usage,
 								heldBack: previousHeldBack,
-								category: catS(readAlive(entry.usage, previous.sigma), pRates),
+								category: catS(readAlive(entry.usage, previous.sigma), entry.usage),
 								price: pPrice,
 								scale: scaleOf(entry.usage, pPrice),
 							}),
@@ -287,7 +290,7 @@ export function applyModelResponse(intake: ResponseIntake, deps: ApplyModelRespo
 		if (sigma === undefined && valid) next = addSigma(next, key, sigmaFor(x.usage));
 
 		// (g): the refreshes replaying *x*, priced at *x*'s model with *H(x)*, against σ after (f).
-		if (rates !== undefined) {
+		if (resolved !== undefined) {
 			const sigmaAfter = next.sigma.get(key);
 			const replayingX = refresh.replaysX.reduce(
 				(sum, entry) =>
@@ -295,7 +298,7 @@ export function applyModelResponse(intake: ResponseIntake, deps: ApplyModelRespo
 					xTerm({
 						usage: entry.usage,
 						heldBack,
-						category: catS(readAlive(entry.usage, sigmaAfter), rates),
+						category: catS(readAlive(entry.usage, sigmaAfter), entry.usage),
 						price,
 						scale: scaleOf(entry.usage, price),
 					}),

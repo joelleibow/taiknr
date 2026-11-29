@@ -30,7 +30,6 @@ function scriptedPricing(listed: readonly string[] = ["anthropic\u0000claude"]):
 				usage.cacheRead * RATES.cacheRead +
 				usage.cacheWrite * RATES.cacheWrite) /
 			1_000_000,
-		rates: () => RATES,
 	};
 }
 

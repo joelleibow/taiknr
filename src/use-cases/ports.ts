@@ -127,11 +127,10 @@ export interface Display {
 	pushIndicator(indicator: { running: boolean; ids: number }): void;
 }
 
-/** A price, a model's base rates, and the catalog's answer for a named model. */
+/** A price and the catalog's answer for a named model. */
 export interface Pricing {
 	find(kind: UnreportedCall["kind"], provider: string, model: string): PricingLookup;
 	price(usage: Usage, model: ModelHandle): number;
-	rates(model: ModelHandle): Rates;
 }
 
 /** The branch as plain entries, plus the two facts a summary and a restore are keyed on. */
