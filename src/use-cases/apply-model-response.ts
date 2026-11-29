@@ -1,5 +1,13 @@
 import { type ArchivedItem, type ItemView, itemViews } from "../domain/archived-output.js";
-import { attributeRefreshes, liveness, readAlive, shaping, sigmaFor, warmingPhase } from "../domain/cache-liveness.js";
+import {
+	attributeRefreshes,
+	liveness,
+	modelKey,
+	readAlive,
+	shaping,
+	sigmaFor,
+	warmingPhase,
+} from "../domain/cache-liveness.js";
 import { contextMiss } from "../domain/context-figure.js";
 import {
 	addSigma,
@@ -98,7 +106,7 @@ export function applyModelResponse(intake: ResponseIntake, deps: ApplyModelRespo
 		const views: ItemView[] = itemViews(intake.items, intake.eligibleIds, state.marks);
 		const heldBack = turnHeldBack(views, state.requestRecalledIds);
 		const previousHeldBack = previous?.heldBack ?? 0;
-		const key = `${x.provider}\u0000${x.model}`;
+		const key = modelKey(x.provider, x.model);
 		const sigma = state.sigma.get(key);
 		const carriedAny = views.some((view) => view.eligible && view.mark === undefined);
 		const shapingNow = shaping({
