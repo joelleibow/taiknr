@@ -66,6 +66,6 @@ export default function taiknr(pi: ExtensionAPI): void {
 	registerContextHandler(gatedPi, { config: session, store, recallCache, holder, payloadCache, summary });
 	registerBeforeProviderRequestHandler(gatedPi, payloadCache);
 	registerPayloadCacheCommitHandler(gatedPi, payloadCache);
-	registerConversationSummarySettledHandler(gatedPi, { config: session, summary, holder });
+	registerConversationSummarySettledHandler(gatedPi, { config: session, summary, conversation });
 	registerConversationSummaryShutdownHandler(gatedPi, summary);
 }

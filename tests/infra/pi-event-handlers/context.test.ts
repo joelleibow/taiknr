@@ -7,6 +7,7 @@ import {
 	type TurnEndEvent,
 } from "@earendil-works/pi-coding-agent";
 import { expect, test, vi } from "vitest";
+import { createConversationStateHolder } from "../../../src/app/extension/conversation-state-holder.js";
 import { createConversationSummaryState } from "../../../src/app/extension/conversation-summary-state.js";
 import { createGatedPi } from "../../../src/app/extension/handler-gate.js";
 import { createInstrumentsHolder } from "../../../src/app/extension/instruments-holder.js";
@@ -121,6 +122,7 @@ function harness(options: HarnessOptions = {}) {
 		classify,
 	};
 	const holder = createInstrumentsHolder();
+	const conversation = createConversationStateHolder();
 	const summary = createConversationSummaryState();
 	const summarizer = options.summarizer ?? createSummarizerFake();
 	const payloadCache: PayloadCacheState = {
@@ -173,6 +175,7 @@ function harness(options: HarnessOptions = {}) {
 		fire,
 		manager,
 		holder,
+		conversation,
 		summary,
 		summarizer,
 	};
@@ -507,7 +510,7 @@ test("X5: a summary keyed on an assistant entry after the current message is not
 test("H9: a summarizer failure and a classifier failure each show their own single notice", async () => {
 	const summarizer = createSummarizerFake();
 	summarizer.answer("error");
-	const { fake, session, holder, summary, manager, context, fire } = harness({
+	const { fake, session, summary, conversation, manager, context, fire } = harness({
 		summarizer,
 		config: {
 			conversationSummaryEnabled: true,
@@ -516,7 +519,11 @@ test("H9: a summarizer failure and a classifier failure each show their own sing
 		},
 		classify: async () => ({ stopReason: "error", errorMessage: "boom", answers: {} }),
 	});
-	registerConversationSummarySettledHandler(createGatedPi(fake.pi, session), { config: session, summary, holder });
+	registerConversationSummarySettledHandler(createGatedPi(fake.pi, session), {
+		config: session,
+		summary,
+		conversation,
+	});
 
 	appendAssistant(manager);
 	const notices: string[] = [];
