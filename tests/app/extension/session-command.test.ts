@@ -4,6 +4,7 @@ import { createConversationStateHolder } from "../../../src/app/extension/conver
 import { registerSessionCommand } from "../../../src/app/extension/session-command.js";
 import { createSessionConfig } from "../../../src/config/session-config.js";
 import { DEFAULT_TAIKNR_CONFIG, TaiknrConfigError } from "../../../src/config/taiknr-config.js";
+import type { ArchivedItem } from "../../../src/domain/archived-output.js";
 import { InMemoryArchiveStore } from "../../../src/infra/adapters/pi-archive-adapter.js";
 import { createContextStub, createFakePi } from "../../support/fake-pi.js";
 
@@ -56,6 +57,39 @@ function assistantEntry(id: string, costTotal: number): SessionEntry {
 			stopReason: "stop",
 			timestamp: 0,
 		},
+	};
+}
+
+/** A branch's tool-result message entry, whose id is an archived item's own id. */
+function toolResultEntry(id: string): SessionEntry {
+	return {
+		id,
+		parentId: null,
+		timestamp: "2026-01-01T00:00:00.000Z",
+		type: "message",
+		message: {
+			role: "toolResult",
+			toolCallId: "call-1",
+			toolName: "bash",
+			content: [{ type: "text", text: "out" }],
+			isError: false,
+			timestamp: 0,
+		},
+	};
+}
+
+/** One archived item at the two sizes a figure reads. */
+function archivedItem(id: string, outputSize: number, stubSize: number): ArchivedItem {
+	return {
+		id,
+		toolName: "bash",
+		argsSummary: "",
+		isError: false,
+		stub: `[archived ${id}]`,
+		rawText: "x",
+		stubSize,
+		outputSize,
+		measured: false,
 	};
 }
 
@@ -115,6 +149,7 @@ test("session answers with the report, as one notify call on the info channel", 
 		"saving: $0.0000 (stubs $0.0000, rewrites $0.0000, recalls $0.0000)",
 		"tokens held back over the conversation: 0",
 		"tokens held back this turn: 0",
+		"tokens pending archive: 0",
 		"context: 0 tokens, 0.0%",
 		"sizes measured / estimated: 0 / 0",
 		"average turns a stub stays in use: 0.0",
@@ -151,6 +186,15 @@ test("a round still streaming is read from the accrual, so its held back figure 
 	await run("session");
 
 	expect(notified[0]?.message).toContain("tokens held back over the conversation: 1480");
+});
+
+test("the pending-archive line reads the pending items' own sizes, not this turn's held back", async () => {
+	const { conversation, notified, run } = harness({ branch: [toolResultEntry("p1")] });
+	conversation.update((state) => ({ ...state, pendingItems: [archivedItem("p1", 1_500, 20)] }));
+
+	await run("session");
+
+	expect(notified[0]?.message).toContain("tokens pending archive: 1480");
 });
 
 test("a pi total that cannot be read answers with one warning naming it, and no report", async () => {

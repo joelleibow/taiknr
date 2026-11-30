@@ -589,6 +589,38 @@ test("a tree jump re-posts the archive's item count after the branch drops the i
 	expect(postedItems(bus)).toBe(0);
 });
 
+test("the pending-archive figure holds from the first staged output until a response carries the stub", async () => {
+	const { bus, session } = busSession();
+	const { errors, faux, session: agent } = await session;
+	queueToolRun(faux);
+
+	await agent.prompt("run it");
+
+	expect(errors).toEqual([]);
+	const [batch] = sideStoreBatches(agent);
+	const output = batch?.[0];
+	const stored = output === undefined ? undefined : asArchivedItem(output);
+	if (stored === undefined) throw new Error("expected the settled run's item in the side store");
+	const held = stored.outputSize - stored.stubSize;
+	expect(held).toBeGreaterThan(0);
+	// Posted while the tool result was pending, and still posted once the settlement committed it: the
+	// context figure carries the full output until the next round's first response arrives.
+	expect(postedValues(bus, "pendingArchive").filter((value) => value === held).length).toBeGreaterThan(1);
+	expect(lastField(bus, "pendingArchive")).toBe(held);
+
+	const before = bus.updates.length;
+	faux.setResponses([fauxAssistantMessage([fauxText("done 2")], { stopReason: "stop" })]);
+	await agent.prompt("one more");
+
+	const after = bus.updates
+		.slice(before)
+		.filter((update) => update.field === "pendingArchive")
+		.map(({ value }) => value);
+	// The push before the response still carries the full output, and the one after it carries the stub.
+	expect(after[0]).toBe(held);
+	expect(after.at(-1)).toBe(0);
+});
+
 test("a compaction after a discarded boundary re-posts the archive as the branch now carries it", async () => {
 	const { bus, session } = busSession({
 		afterTaiknr: [discardingCompetitor()],

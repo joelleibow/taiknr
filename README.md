@@ -154,7 +154,7 @@ If the summarizer cannot be used — the model does not resolve, the provider ha
 
 ## Figures
 
-taiknr keeps eighteen figures current and renders none of them. Each one is a variable named `$taiknr.<name>`, so it goes in any pi-jefferson instrument's format: `"format": "$taiknr.tokensHeldBack tok held back"`, or `$bar(taiknr.contextPercent)` to draw one as a bar. taiknr declares no instrument of its own, so which instrument carries a figure, where the row sits, its label and its colour are your configuration in `~/.pi/agent/pi-jefferson.json`.
+taiknr keeps nineteen figures current and renders none of them. Each one is a variable named `$taiknr.<name>`, so it goes in any pi-jefferson instrument's format: `"format": "$taiknr.tokensHeldBack tok held back"`, or `$bar(taiknr.contextPercent)` to draw one as a bar. taiknr declares no instrument of its own, so which instrument carries a figure, where the row sits, its label and its colour are your configuration in `~/.pi/agent/pi-jefferson.json`.
 
 This needs pi-jefferson 0.17.0 or later, the first release carrying shared variables and custom instruments, and pi 1.5.2 or later. That release was unreleased when this was written, so the development dependency in this repository is pinned to commit `8b8903f`, whose package reports itself as 0.1.1, until it lands. With pi-jefferson absent the posts reach no listener: no row appears, nothing throws, and nothing else changes. With one older than that release, the registration is refused with one warning, and the footer shows nothing from taiknr.
 
@@ -183,6 +183,8 @@ The estimate pi falls back to is low, and how low depends on the model. On Anthr
 
 `$taiknr.contextTokens` is taiknr's reading for these: the last context count the model itself reported for this branch, which does not move between responses. `$taiknr.contextPercent` is that count over the model's window, and a format that names `$bar(taiknr.contextPercent)` draws it. Where the branch holds no valid response yet, the figure falls back to pi's own estimate; where a compaction sits on the branch and no valid response follows it, it reads 0 tokens and 0 percent, which is the one case with no count behind it.
 
+`$taiknr.pendingArchive` is the drop in advance. It shows up as soon as a round's tool result comes in and reads 0 again in the same update where `$taiknr.contextTokens` drops, so a high context beside a high `$taiknr.pendingArchive` means the next reply will read smaller.
+
 ### What each figure means
 
 Every figure is derived from pi's own persisted numbers, and none is a tokenizer's guess: the totals are pi's own, every size is pi's own estimator or a count a provider's numbers measured, and the money is the cost pi persisted plus a counterfactual priced with pi's own cost function (ADR 0014).
@@ -191,6 +193,7 @@ Every figure is derived from pi's own persisted numbers, and none is a tokenizer
 - `contextPercent`: that count over the model's window, as a percentage.
 - `tokensHeldBackTurn`: this turn's held back, which is room in the context now.
 - `tokensHeldBack`: the conversation's held back, summed over its turns. A stub carried by ten turns counts ten times, so this figure can pass the size of the window, and that is not a fault.
+- `pendingArchive`: the tokens the next reply stops sending once this round's tool results are stubbed: each pending result still on the branch, plus each item committed since the last reply, at its output's size less its stub's. It appears once a round's tool results come in, holds after the round ends, and clears in the update where `contextTokens` drops.
 - `recallRunning`: `deciding` while a classifier scoring runs, `idle` otherwise. A summary never moves it.
 - `recallIds`: how many archived items that scoring is asking about, and 0 while none runs.
 - `sizesMeasured`: how many archived items carry an output size a provider's own numbers measured.
@@ -206,7 +209,7 @@ Every figure is derived from pi's own persisted numbers, and none is a tokenizer
 - `unreportedCalls`: calls that came back with no usage, so each one carries a size and no cost.
 - `unpricedCalls`: calls that came back with tokens at $0, which is a model with no listed price.
 
-The figures overlap, so they are never added together: `tokensHeldBackTurn` is inside the context in use, and `tokensHeldBack` is a sum over turns rather than the context in use.
+The figures overlap, so they are never added together: `tokensHeldBackTurn` and `pendingArchive` are inside the context in use, and `tokensHeldBack` is a sum over turns rather than the context in use.
 
 Four numbers are computed and never published: pi's pre-request estimate, how far off that estimate was, the cache-liveness threshold taiknr infers for each model, and the context window's size. The first three are taiknr's own diagnostics, and the window is pi's to show.
 
@@ -287,6 +290,7 @@ taiknr-less total: $<taiknrLessTotalDollars>
 saving: $<savingDollars> (stubs $<stubSavingDollars>, rewrites $<rewriteDollars>, recalls $<recallDollars>)
 tokens held back over the conversation: <tokensHeldBack>
 tokens held back this turn: <tokensHeldBackTurn>
+tokens pending archive: <pendingArchive>
 context: <contextTokens> tokens, <contextPercent>%
 sizes measured / estimated: <sizesMeasured> / <sizesEstimated>
 average turns a stub stays in use: <stubActiveTurns>
@@ -296,7 +300,7 @@ Estimated total costs include estimates for <estimatedCalls> requests, <notPrice
 
 Dollars show four decimals with a negative's sign after the `$`, the percent and the average carry one decimal, and every count is an integer.
 
-The lines, in order. pi's total is every entry `/session` counts, branches you have left included. taiknr's own spend is the classifier's calls and, with the summary on, the summarizer's. The true total is pi's total plus that spend. The taiknr-less total is pi's total plus the saving, which is what the session would have cost without taiknr. The saving is split into what the stubs saved, what the rewrites cost and what recall cost. Then come the two held-back figures, the context count and its percent, how many archived items carry a measured size against how many still carry pi's estimate, and the average turns a stub stays in use.
+The lines, in order. pi's total is every entry `/session` counts, branches you have left included. taiknr's own spend is the classifier's calls and, with the summary on, the summarizer's. The true total is pi's total plus that spend. The taiknr-less total is pi's total plus the saving, which is what the session would have cost without taiknr. The saving is split into what the stubs saved, what the rewrites cost and what recall cost. Then come the two held-back figures, the tokens pending archive, the context count and its percent, how many archived items carry a measured size against how many still carry pi's estimate, and the average turns a stub stays in use.
 
 The last two lines are Joel's sentence and its footnote. The sentence reads the same whether the saving is positive or negative, and its three figures are the taiknr-less total, taiknr's own spend, and the difference between the taiknr-less and true totals. The footnote counts the calls the total includes as estimates — calls that reported no usage, priced at today's catalog when the report runs — and the calls it leaves out, which reported tokens at $0 or whose model has no listed price.
 

@@ -2,24 +2,25 @@ import { expect, test } from "vitest";
 import { createDisplayHolder } from "../../../src/app/extension/display-holder.js";
 import type { Display, FigureSet } from "../../../src/use-cases/ports.js";
 
-/** A figure set with the sixteen members, so a push can be compared whole. */
+/** A figure set with the seventeen members, so a push can be compared whole. */
 const FIGURES: FigureSet = {
 	contextTokens: 1,
 	contextPercent: 2,
 	tokensHeldBackTurn: 3,
 	tokensHeldBack: 4,
-	sizesMeasured: 5,
-	sizesEstimated: 6,
-	stubActiveTurns: 7,
-	stubSavingDollars: 8,
-	rewriteDollars: 9,
-	recallDollars: 10,
-	savingDollars: 11,
-	spendDollars: 12,
-	trueTotalDollars: 13,
-	taiknrLessTotalDollars: 14,
-	unreportedCalls: 15,
-	unpricedCalls: 16,
+	pendingArchive: 5,
+	sizesMeasured: 6,
+	sizesEstimated: 7,
+	stubActiveTurns: 8,
+	stubSavingDollars: 9,
+	rewriteDollars: 10,
+	recallDollars: 11,
+	savingDollars: 12,
+	spendDollars: 13,
+	trueTotalDollars: 14,
+	taiknrLessTotalDollars: 15,
+	unreportedCalls: 16,
+	unpricedCalls: 17,
 };
 
 /** A display that records what it is handed, in call order. */

@@ -1,9 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { ArchiveStore, ConversationStateHolder, DisplayHolder } from "../../use-cases/ports.js";
 import { publishFigures } from "../../use-cases/publish-figures.js";
-import { readEligibleArchivedIds } from "../adapters/pi-archive-adapter.js";
-import { readContextUsage } from "../adapters/pi-context-usage-adapter.js";
-import { readPiTotal } from "../adapters/pi-session-totals-adapter.js";
+import { readFigureReadings } from "../adapters/pi-figure-readings.js";
 
 /**
  * The request's figure push, at `context_with_system`, registered immediately after `context.ts` so the
@@ -16,13 +14,6 @@ export function registerFiguresRequestHandler(
 ): void {
 	pi.on("context_with_system", (_event, ctx) => {
 		// The reading stays unevaluated: `publishFigures` calls it only when a display is installed.
-		publishFigures(
-			() => ({
-				eligibleIds: readEligibleArchivedIds(ctx.sessionManager.getBranch()),
-				context: readContextUsage(ctx),
-				piTotal: readPiTotal(ctx),
-			}),
-			deps,
-		);
+		publishFigures(() => readFigureReadings(ctx), deps);
 	});
 }

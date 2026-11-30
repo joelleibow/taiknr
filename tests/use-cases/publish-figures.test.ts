@@ -38,10 +38,14 @@ function recordingDisplay() {
 	return { display, figures, indicators };
 }
 
-/** The readings a publishing registrar hands over: pi's two totals and the path's eligible ids. */
+/**
+ * The readings a publishing registrar hands over: pi's two totals, the path's eligible ids and the ids
+ * of the tool results on the path.
+ */
 function readingsOf(eligibleIds: string[], costDollars = 0, tokens = 0): FigureReadings {
 	return {
 		eligibleIds: new Set(eligibleIds),
+		pathToolResultIds: new Set(eligibleIds),
 		context: { tokens: null, window: null },
 		piTotal: { tokens, costDollars },
 	};
@@ -85,6 +89,7 @@ test("a push sends the composition's own figures to the display", () => {
 	// A non-zero reading, so a push that composed its own set reads differently from the composition.
 	const readings: FigureReadings = {
 		eligibleIds: new Set(["a1"]),
+		pathToolResultIds: new Set(["a1"]),
 		context: { tokens: 1_200, window: 10_000 },
 		piTotal: { tokens: 1_200, costDollars: 3.5 },
 	};
@@ -126,6 +131,22 @@ test("the turn figure is the previous request's held-back figure, never the accr
 	const pushed = composeFigures(readingsOf(["a1", "a2"]), state, items);
 
 	expect(pushed.tokensHeldBackTurn).toBe(-20);
+});
+
+test("the pending archive is the path's pending items and the items committed since the last response", () => {
+	// c1 was committed at the current ordinal and c2 before it, and only p1's tool result is on the path.
+	const items = [item("c1", 1_500, 20), item("c2", 2_000, 20)].map((archived, index) => ({
+		...archived,
+		stubbedAtTurn: index === 0 ? 7 : 6,
+	}));
+	const state = stateWith({
+		turnOrdinal: 7,
+		pendingItems: [item("p1", 900, 30), item("p2", 4_000, 30)],
+	});
+
+	const pushed = composeFigures({ ...readingsOf(["c1", "c2"]), pathToolResultIds: new Set(["p1"]) }, state, items);
+
+	expect(pushed.pendingArchive).toBe(2_350);
 });
 
 test("no display installed evaluates no reading", () => {
@@ -240,6 +261,7 @@ test("every figure is a number when nothing has happened yet", () => {
 test("the context figure is the reading's count and percent over the window", () => {
 	const readings: FigureReadings = {
 		eligibleIds: new Set(),
+		pathToolResultIds: new Set(),
 		context: { tokens: 1_200, window: 10_000 },
 		piTotal: { tokens: 0, costDollars: 0 },
 	};

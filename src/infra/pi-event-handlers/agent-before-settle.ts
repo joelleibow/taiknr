@@ -3,7 +3,7 @@ import { type ArchivedItem, stampCommitted } from "../../domain/archived-output.
 import { removePending } from "../../domain/conversation-state.js";
 import { commitArchivedBatch } from "../../use-cases/commit-archived-batch.js";
 import type { ArchiveStore, ConversationStateHolder } from "../../use-cases/ports.js";
-import { toSettlementDrafts } from "../adapters/pi-archive-adapter.js";
+import { readToolResultIds, toSettlementDrafts } from "../adapters/pi-archive-adapter.js";
 
 export function registerAgentBeforeSettleHandler(
 	pi: ExtensionAPI,
@@ -17,9 +17,7 @@ export function registerAgentBeforeSettleHandler(
 		const state = deps.conversation.current();
 		// 1. Read both sources once and partition without mutating anything.
 		const branch = ctx.sessionManager.getBranch();
-		const branchToolResultIds = new Set(
-			branch.flatMap((entry) => (entry.type === "message" && entry.message.role === "toolResult" ? [entry.id] : [])),
-		);
+		const branchToolResultIds = readToolResultIds(branch);
 		const editedTargetIds = new Set(
 			[...branch, ...event.entries].flatMap((entry) => (entry.type === "context_edit" ? [entry.targetId] : [])),
 		);

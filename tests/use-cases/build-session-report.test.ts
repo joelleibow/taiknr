@@ -52,6 +52,7 @@ function item(id: string, outputSize: number, stubSize: number, measured = false
 function readingsOf(eligibleIds: string[], costDollars = 0, tokens = 0): FigureReadings {
 	return {
 		eligibleIds: new Set(eligibleIds),
+		pathToolResultIds: new Set(eligibleIds),
 		context: { tokens: null, window: null },
 		piTotal: { tokens, costDollars },
 	};

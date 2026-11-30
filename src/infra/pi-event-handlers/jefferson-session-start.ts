@@ -3,9 +3,7 @@ import type { SessionConfig } from "../../config/session-config.js";
 import type { ArchiveStore, ConversationStateHolder, DisplayHolder } from "../../use-cases/ports.js";
 import { indicatorPush, publishFigures } from "../../use-cases/publish-figures.js";
 import { createJeffersonBusAdapter, declareVariables } from "../adapters/jefferson-bus-adapter.js";
-import { readEligibleArchivedIds } from "../adapters/pi-archive-adapter.js";
-import { readContextUsage } from "../adapters/pi-context-usage-adapter.js";
-import { readPiTotal } from "../adapters/pi-session-totals-adapter.js";
+import { readFigureReadings } from "../adapters/pi-figure-readings.js";
 
 /**
  * The Jefferson display's session start, and the switch's only reader (design §2.4, §2.5). With the
@@ -30,14 +28,7 @@ export function registerJeffersonSessionStartHandler(
 		declareVariables(pi);
 		deps.displays.install(createJeffersonBusAdapter(pi));
 		// The reading stays unevaluated until `publishFigures` finds the display it just installed.
-		publishFigures(
-			() => ({
-				eligibleIds: readEligibleArchivedIds(ctx.sessionManager.getBranch()),
-				context: readContextUsage(ctx),
-				piTotal: readPiTotal(ctx),
-			}),
-			deps,
-		);
+		publishFigures(() => readFigureReadings(ctx), deps);
 		// No scoring is running yet, so the decision indicator's two variables carry their zeros too.
 		indicatorPush(deps.displays)(false, 0);
 	});

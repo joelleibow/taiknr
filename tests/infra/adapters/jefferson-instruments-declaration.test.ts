@@ -14,6 +14,7 @@ const TABLE = {
 	contextPercent: "number",
 	tokensHeldBackTurn: "number",
 	tokensHeldBack: "number",
+	pendingArchive: "number",
 	recallRunning: "boolean",
 	recallIds: "number",
 	sizesMeasured: "number",
@@ -35,7 +36,7 @@ const NAMES = Object.keys(TABLE) as (keyof typeof TABLE)[];
 /** The two names the decision indicator carries, which no figure set holds (§3.10(a)). */
 const INDICATOR = ["recallRunning", "recallIds"];
 
-/** The sixteen names a figure push carries. */
+/** The seventeen names a figure push carries. */
 const FIGURES = NAMES.filter((name) => !INDICATOR.includes(name));
 
 /** Every declared field at a value of its declared type. */
@@ -65,9 +66,9 @@ function everyFigure(): FigureSet {
 	return Object.fromEntries(FIGURES.map((name) => [name, 1])) as unknown as FigureSet;
 }
 
-test("the closed table declares eighteen fields, one per figure and the indicator's two", () => {
+test("the closed table declares nineteen fields, one per figure and the indicator's two", () => {
 	expect(TAIKNR_FIELDS).toEqual(TABLE);
-	expect(FIGURES).toHaveLength(16);
+	expect(FIGURES).toHaveLength(17);
 });
 
 test("the variables are declared once for the extension, and no instrument is declared", () => {
@@ -98,7 +99,13 @@ test("the token figures are named in the conversation's words", () => {
 
 test("every variable renders its unit's text, and the same number for a bar", () => {
 	// Token, item, call and id counts as integers.
-	for (const name of ["contextTokens", "tokensHeldBackTurn", "tokensHeldBack", "recallIds"] as const) {
+	for (const name of [
+		"contextTokens",
+		"tokensHeldBackTurn",
+		"tokensHeldBack",
+		"pendingArchive",
+		"recallIds",
+	] as const) {
 		expect(render(name, { [name]: 1050 }), name).toBe("1050");
 		expect(render(name, { [name]: -699 }), name).toBe("-699");
 		expect(reading(name, { [name]: 1050 }), name).toBe(1050);

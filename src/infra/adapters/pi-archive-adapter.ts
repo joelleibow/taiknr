@@ -150,14 +150,19 @@ function carriesStub(edit: ContextEditEntry | undefined, stub: string): boolean 
 	return first?.type === "text" && first.text === stub;
 }
 
+/** The ids of the tool results on `entries`, which is where an archived item's tool result can sit. */
+export function readToolResultIds(entries: readonly SessionEntry[]): ReadonlySet<string> {
+	return new Set(
+		entries.flatMap((entry) => (entry.type === "message" && entry.message.role === "toolResult" ? [entry.id] : [])),
+	);
+}
+
 /**
  * The ids of the items that may be recalled: a tool-result entry with the item's id is on `entries`,
  * and the latest `context_edit` targeting it there carries taiknr's stub (design decision 5).
  */
 export function readEligibleArchivedIds(entries: SessionEntry[]): ReadonlySet<string> {
-	const toolResultIds = new Set(
-		entries.flatMap((entry) => (entry.type === "message" && entry.message.role === "toolResult" ? [entry.id] : [])),
-	);
+	const toolResultIds = readToolResultIds(entries);
 	const latestEditByTarget = new Map<string, ContextEditEntry>();
 	for (const entry of entries) {
 		if (entry.type === "context_edit") latestEditByTarget.set(entry.targetId, entry);

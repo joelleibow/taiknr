@@ -38,6 +38,23 @@ export interface ItemView {
 	mark: Mark | undefined;
 }
 
+/**
+ * Whether a request carries the item's stub: recall may carry it, and no compaction mark is against it.
+ * This is §3.2's carried rule's one home.
+ */
+export function isCarried(view: ItemView): boolean {
+	return view.eligible && view.mark === undefined;
+}
+
+/**
+ * Whether the item was committed after the last applied response: carried, and stamped at the current
+ * turn ordinal. A commit stamps the ordinal and the next applied response bumps it, so this is §4.4's
+ * committed-since rule's one home.
+ */
+export function committedSinceLastResponse(view: ItemView, turnOrdinal: number): boolean {
+	return isCarried(view) && view.item.stubbedAtTurn === turnOrdinal;
+}
+
 /** The views of a store's items, joined with the eligible ids and the derived marks in one place. */
 export function itemViews(
 	items: readonly ArchivedItem[],

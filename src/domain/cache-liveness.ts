@@ -1,4 +1,4 @@
-import type { ItemView } from "./archived-output.js";
+import { committedSinceLastResponse, type ItemView } from "./archived-output.js";
 import { isMessageEntry, type PathEntry } from "./path-entry.js";
 import type { PreviousRequest } from "./request-facts.js";
 import { isValidResponse, prompt, type Usage } from "./usage.js";
@@ -91,9 +91,7 @@ export function shaping(input: {
 	xRecalledIds: readonly string[];
 	pRecalledIds: readonly string[];
 }): boolean {
-	const committedSince = input.views.some(
-		(view) => view.eligible && view.mark === undefined && view.item.stubbedAtTurn === input.turnOrdinal,
-	);
+	const committedSince = input.views.some((view) => committedSinceLastResponse(view, input.turnOrdinal));
 	if (committedSince) return true;
 	if (input.xRecalledIds.length !== input.pRecalledIds.length) return true;
 	return input.xRecalledIds.some((id, index) => id !== input.pRecalledIds[index]);

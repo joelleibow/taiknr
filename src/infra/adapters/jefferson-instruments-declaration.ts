@@ -2,7 +2,7 @@ import type { Registration, Report, VariableDeclaration } from "pi-jefferson/ins
 import type { FigureSet } from "../../use-cases/ports.js";
 
 /**
- * `design.md` §3.9's closed table as Jefferson's contract: the eighteen names taiknr declares, the
+ * `design.md` §3.9's closed table as Jefferson's contract: the nineteen names taiknr declares, the
  * type each is posted as, the text each renders and the number a `$bar()` draws of it. The table is
  * closed because Jefferson fixes an extension's variables at its first accepted registration, so this
  * is the only file where the contract's types appear.
@@ -14,7 +14,7 @@ type FigureName = keyof FigureSet;
 /** The decision indicator's two fields, which the figure set does not carry. */
 type IndicatorName = "recallRunning" | "recallIds";
 
-/** Every field taiknr declares: the figure set's sixteen, and the indicator's two. */
+/** Every field taiknr declares: the figure set's seventeen, and the indicator's two. */
 type FieldName = FigureName | IndicatorName;
 
 /** The declared fields other than the indicator's flag, whose value is a number. */
@@ -30,6 +30,7 @@ export const TAIKNR_FIELDS = {
 	contextPercent: "number",
 	tokensHeldBackTurn: "number",
 	tokensHeldBack: "number",
+	pendingArchive: "number",
 	recallRunning: "boolean",
 	recallIds: "number",
 	sizesMeasured: "number",
@@ -73,7 +74,7 @@ function numericVariable(name: NumberFieldName, text: (value: number) => string)
 }
 
 /**
- * §3.9's table as Jefferson's `variables` map, in the table's order: sixteen figures and the decision
+ * §3.9's table as Jefferson's `variables` map, in the table's order: seventeen figures and the decision
  * indicator, each reading its own field and nothing else, declared once for the whole extension.
  */
 const TAIKNR_VARIABLES = {
@@ -81,6 +82,7 @@ const TAIKNR_VARIABLES = {
 	contextPercent: numericVariable("contextPercent", oneDecimal),
 	tokensHeldBackTurn: numericVariable("tokensHeldBackTurn", count),
 	tokensHeldBack: numericVariable("tokensHeldBack", count),
+	pendingArchive: numericVariable("pendingArchive", count),
 	// The one flag: its two words are the indicator's, and a bar draws 1 while a scoring runs.
 	recallRunning: {
 		text: (readings) => {
@@ -124,7 +126,7 @@ function reports(values: readonly (readonly [string, number | boolean])[]): Repo
 	return values.map(([field, value]) => ({ extension: TAIKNR_REGISTRATION.extension, field, value }));
 }
 
-/** The figure set as its sixteen updates. Every one is built before the first emit (design §3.5). */
+/** The figure set as its seventeen updates. Every one is built before the first emit (design §3.5). */
 export function figureReports(figures: FigureSet): Report[] {
 	return reports(Object.entries(figures));
 }

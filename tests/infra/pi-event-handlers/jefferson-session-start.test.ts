@@ -129,7 +129,7 @@ test("with no window and no response every pushed figure is still a number", () 
 	const values = fake.emitted
 		.filter(({ channel }) => channel === "jefferson:update")
 		.map(({ data }) => (data as { value: unknown }).value);
-	expect(values).toHaveLength(18);
+	expect(values).toHaveLength(19);
 	for (const value of values) {
 		expect(Number.isFinite(value) || typeof value === "boolean").toBe(true);
 	}

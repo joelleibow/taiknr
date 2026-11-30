@@ -1,4 +1,4 @@
-import { type ArchivedItem, type ItemView, itemViews } from "../domain/archived-output.js";
+import { type ArchivedItem, type ItemView, isCarried, itemViews } from "../domain/archived-output.js";
 import {
 	attributeRefreshes,
 	liveness,
@@ -117,7 +117,7 @@ export function applyModelResponse(intake: ResponseIntake, deps: ApplyModelRespo
 		const previousHeldBack = previous?.heldBack ?? 0;
 		const key = modelKey(x.provider, x.model);
 		const sigma = state.sigma.get(key);
-		const carriedAny = views.some((view) => view.eligible && view.mark === undefined);
+		const carriedAny = views.some(isCarried);
 		const shapingNow = shaping({
 			views,
 			turnOrdinal: state.turnOrdinal,

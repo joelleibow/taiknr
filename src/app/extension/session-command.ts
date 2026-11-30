@@ -1,10 +1,8 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type { SessionConfig } from "../../config/session-config.js";
 import { CONFIG_FILE_NAME } from "../../config/taiknr-config.js";
-import { readEligibleArchivedIds } from "../../infra/adapters/pi-archive-adapter.js";
-import { readContextUsage } from "../../infra/adapters/pi-context-usage-adapter.js";
+import { readFigureReadings } from "../../infra/adapters/pi-figure-readings.js";
 import { createPiPricingAdapter } from "../../infra/adapters/pi-pricing-adapter.js";
-import { readPiTotal } from "../../infra/adapters/pi-session-totals-adapter.js";
 import { buildSessionReport } from "../../use-cases/build-session-report.js";
 import type { ArchiveStore, ConversationStateHolder, SessionReport } from "../../use-cases/ports.js";
 
@@ -46,6 +44,7 @@ function renderReport(report: SessionReport): string {
 		`saving: ${dollars(f.savingDollars)} (stubs ${dollars(f.stubSavingDollars)}, rewrites ${dollars(f.rewriteDollars)}, recalls ${dollars(f.recallDollars)})`,
 		`tokens held back over the conversation: ${count(f.tokensHeldBack)}`,
 		`tokens held back this turn: ${count(f.tokensHeldBackTurn)}`,
+		`tokens pending archive: ${count(f.pendingArchive)}`,
 		`context: ${count(f.contextTokens)} tokens, ${oneDecimal(f.contextPercent)}%`,
 		`sizes measured / estimated: ${count(f.sizesMeasured)} / ${count(f.sizesEstimated)}`,
 		`average turns a stub stays in use: ${oneDecimal(f.stubActiveTurns)}`,
@@ -89,14 +88,11 @@ export function registerSessionCommand(
 			}
 			let report: SessionReport;
 			try {
-				report = buildSessionReport(
-					{
-						eligibleIds: readEligibleArchivedIds(ctx.sessionManager.getBranch()),
-						context: readContextUsage(ctx),
-						piTotal: readPiTotal(ctx),
-					},
-					{ conversation: deps.conversation, store: deps.store, pricing: createPiPricingAdapter(ctx) },
-				);
+				report = buildSessionReport(readFigureReadings(ctx), {
+					conversation: deps.conversation,
+					store: deps.store,
+					pricing: createPiPricingAdapter(ctx),
+				});
 			} catch (cause) {
 				const message = cause instanceof Error ? cause.message : String(cause);
 				ctx.ui.notify(`taiknr could not build the report: ${message}`, "warning");

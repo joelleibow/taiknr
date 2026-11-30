@@ -1,7 +1,7 @@
 import { type ArchivedItem, census, itemViews } from "../domain/archived-output.js";
 import { contextFigure } from "../domain/context-figure.js";
 import type { ConversationState } from "../domain/conversation-state.js";
-import { conversationHeldBack, turnHeldBack } from "../domain/held-back.js";
+import { conversationHeldBack, pendingArchive, turnHeldBack } from "../domain/held-back.js";
 import { netOf } from "../domain/money-terms.js";
 import { meanActiveTurns } from "../domain/stub-lifetime.js";
 import type { ArchiveStore, ConversationStateHolder, DisplayHolder, FigureReadings, FigureSet } from "./ports.js";
@@ -53,6 +53,12 @@ export function composeFigures(
 		contextPercent: context.percent,
 		tokensHeldBackTurn: state.previousRequest?.heldBack ?? turnHeldBack(views, []),
 		tokensHeldBack: conversationHeldBack(state.fileTotals.heldBack, state.round.heldBack),
+		pendingArchive: pendingArchive({
+			pending: state.pendingItems,
+			pathToolResultIds: readings.pathToolResultIds,
+			views,
+			turnOrdinal: state.turnOrdinal,
+		}),
 		sizesMeasured: counted.measured,
 		sizesEstimated: counted.estimated,
 		stubActiveTurns: meanActiveTurns(views, state.turnOrdinal, state.recalledTurns),

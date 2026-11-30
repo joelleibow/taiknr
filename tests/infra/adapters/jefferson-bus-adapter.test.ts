@@ -24,7 +24,7 @@ test("a figure push emits one update per figure, each carrying its value", () =>
 	createJeffersonBusAdapter(fake.pi).pushFigures(figures());
 
 	const pushed = figures();
-	expect(fake.emitted.map(({ channel }) => channel)).toEqual(Array.from({ length: 16 }, () => "jefferson:update"));
+	expect(fake.emitted.map(({ channel }) => channel)).toEqual(Array.from({ length: 17 }, () => "jefferson:update"));
 	expect(fake.emitted.map(({ data }) => data)).toEqual(
 		Object.entries(pushed).map(([field, value]) => ({ extension: "taiknr", field, value })),
 	);
@@ -48,8 +48,8 @@ test("a throwing emit leaves its caller intact and skips no later report", () =>
 
 	expect(() => display.pushFigures(figures())).not.toThrow();
 
-	// The fake records before it throws, so sixteen arrivals are sixteen attempts and none was skipped.
-	expect(fake.emitted).toHaveLength(16);
+	// The fake records before it throws, so seventeen arrivals are seventeen attempts and none was skipped.
+	expect(fake.emitted).toHaveLength(17);
 });
 
 test("an indicator pushed on a stale bus is silenced the same way", () => {

@@ -74,12 +74,13 @@ export interface PiTotal {
 	costDollars: number;
 }
 
-/** The figure set's sixteen pushed members; the decision indicator carries the other two. */
+/** The figure set's seventeen pushed members; the decision indicator carries the other two. */
 export interface FigureSet {
 	contextTokens: number;
 	contextPercent: number;
 	tokensHeldBackTurn: number;
 	tokensHeldBack: number;
+	pendingArchive: number;
 	sizesMeasured: number;
 	sizesEstimated: number;
 	stubActiveTurns: number;
@@ -97,6 +98,7 @@ export interface FigureSet {
 /** Everything a publishing registrar reads for one push, handed over unevaluated. */
 export interface FigureReadings {
 	eligibleIds: ReadonlySet<string>;
+	pathToolResultIds: ReadonlySet<string>;
 	context: ContextReading;
 	piTotal: PiTotal;
 }
