@@ -1,132 +1,140 @@
-import type { ReadingsView, Registration, Report } from "pi-jefferson/instruments";
-import type { FigureKey, FigureValues, Publication } from "../../use-cases/instruments-publisher.js";
+import type { Registration, Report, VariableDeclaration } from "pi-jefferson/instruments";
+import type { FigureSet } from "../../use-cases/ports.js";
 
 /**
- * D5's table as the field map Jefferson checks every report against: each key is its own field
- * name, so this is the total map, and a field left out is a compile error (design D5).
+ * `design.md` §3.9's closed table as Jefferson's contract: the nineteen names taiknr declares, the
+ * type each is posted as, the text each renders and the number a `$bar()` draws of it. The table is
+ * closed because Jefferson fixes an extension's variables at its first accepted registration, so this
+ * is the only file where the contract's types appear.
+ */
+
+/** A figure the figure set carries, and the field its value is posted under. */
+type FigureName = keyof FigureSet;
+
+/** The decision indicator's two fields, which the figure set does not carry. */
+type IndicatorName = "recallRunning" | "recallIds";
+
+/** Every field taiknr declares: the figure set's seventeen, and the indicator's two. */
+type FieldName = FigureName | IndicatorName;
+
+/** The declared fields other than the indicator's flag, whose value is a number. */
+type NumberFieldName = Exclude<FieldName, "recallRunning">;
+
+/**
+ * §3.9's table as Jefferson's `fields` map: each name with the type it is posted as. It is total over
+ * the figure set and the indicator, so a figure added without a field, or a field no figure posts, is
+ * a compile error rather than an update Jefferson refuses at runtime.
  */
 export const TAIKNR_FIELDS = {
-	contextInTurn: "number",
-	historyBefore: "number",
-	withheld: "number",
-	stubbed: "number",
-	recalled: "number",
-	totalContext: "number",
-	archiveItems: "number",
-	archiveWithheld: "number",
-	archiveStubbed: "number",
-	savedTokensRequest: "number",
-	savedTokensSinceStart: "number",
-	savedDollarsRequest: "number",
-	savedDollarsSinceStart: "number",
-	deciding: "boolean",
-	decidingItems: "number",
-	contextWindow: "number",
-	uncalibrated: "boolean",
-} as const satisfies { readonly [K in FigureKey]: FigureValues[K] extends boolean ? "boolean" : "number" };
+	contextTokens: "number",
+	contextPercent: "number",
+	tokensHeldBackTurn: "number",
+	tokensHeldBack: "number",
+	pendingArchive: "number",
+	recallRunning: "boolean",
+	recallIds: "number",
+	sizesMeasured: "number",
+	sizesEstimated: "number",
+	stubActiveTurns: "number",
+	stubSavingDollars: "number",
+	rewriteDollars: "number",
+	recallDollars: "number",
+	savingDollars: "number",
+	spendDollars: "number",
+	trueTotalDollars: "number",
+	taiknrLessTotalDollars: "number",
+	unreportedCalls: "number",
+	unpricedCalls: "number",
+} as const satisfies Record<FieldName, "number" | "boolean">;
 
-/** A token, count or window field as the posted integer, and nothing while it holds no value. */
-function count(readings: ReadingsView, field: FigureKey): string | undefined {
-	const value = readings[field];
-	return typeof value === "number" ? String(value) : undefined;
-}
+/** A token, item, call or id count as the integer it is (design §3.9's rendering rule). */
+const count = (value: number): string => String(value);
 
-/** A dollars field as the bare signed number to four decimals, so a negative net keeps its sign. */
-function dollars(readings: ReadingsView, field: FigureKey): string | undefined {
-	const value = readings[field];
-	return typeof value === "number" ? value.toFixed(4) : undefined;
-}
+/** Dollars to four decimals, so a negative net keeps its sign. */
+const dollars = (value: number): string => value.toFixed(4);
 
-/** The estimate flag, which rides beside every figure rather than inside it (J11). */
-function approx(readings: ReadingsView): string {
-	return readings.uncalibrated === true ? "~" : "";
-}
+/** The percent of the window, and the stub-lifetime mean, to one decimal. */
+const oneDecimal = (value: number): string => value.toFixed(1);
 
-/** The decision indicator's own sentence, so the count alone stays available as its own variable. */
-function deciding(readings: ReadingsView): string {
-	if (readings.deciding !== true) return "idle";
-	return `deciding ${count(readings, "decidingItems") ?? "0"}`;
-}
-
-/** The request's share of the model's window, and `null` below one, which draws an unfilled track (S2). */
-function bar(readings: ReadingsView): number | null {
-	const request = readings.contextInTurn;
-	const window = readings.contextWindow;
-	if (typeof request !== "number" || typeof window !== "number" || window <= 0) return null;
-	return (request / window) * 100;
+/**
+ * One numeric variable: its own field's value as §3.9's unit renders it, and the same value as the
+ * number a bar draws. A field with no value renders nothing, which Jefferson reads as no value yet.
+ */
+function numericVariable(name: NumberFieldName, text: (value: number) => string): VariableDeclaration {
+	return {
+		text: (readings) => {
+			const value = readings[name];
+			return typeof value === "number" ? text(value) : undefined;
+		},
+		number: (readings) => {
+			const value = readings[name];
+			return typeof value === "number" ? value : undefined;
+		},
+	};
 }
 
 /**
- * What taiknr declares to Jefferson: one module constant, four instruments, each naming only the
- * variables it reads. This is the only file where the contract's types appear (design D5).
+ * §3.9's table as Jefferson's `variables` map, in the table's order: seventeen figures and the decision
+ * indicator, each reading its own field and nothing else, declared once for the whole extension.
+ */
+const TAIKNR_VARIABLES = {
+	contextTokens: numericVariable("contextTokens", count),
+	contextPercent: numericVariable("contextPercent", oneDecimal),
+	tokensHeldBackTurn: numericVariable("tokensHeldBackTurn", count),
+	tokensHeldBack: numericVariable("tokensHeldBack", count),
+	pendingArchive: numericVariable("pendingArchive", count),
+	// The one flag: its two words are the indicator's, and a bar draws 1 while a scoring runs.
+	recallRunning: {
+		text: (readings) => {
+			const value = readings.recallRunning;
+			return value === true ? "deciding" : value === false ? "idle" : undefined;
+		},
+		number: (readings) => {
+			const value = readings.recallRunning;
+			return value === true ? 1 : value === false ? 0 : undefined;
+		},
+	},
+	recallIds: numericVariable("recallIds", count),
+	sizesMeasured: numericVariable("sizesMeasured", count),
+	sizesEstimated: numericVariable("sizesEstimated", count),
+	stubActiveTurns: numericVariable("stubActiveTurns", oneDecimal),
+	stubSavingDollars: numericVariable("stubSavingDollars", dollars),
+	rewriteDollars: numericVariable("rewriteDollars", dollars),
+	recallDollars: numericVariable("recallDollars", dollars),
+	savingDollars: numericVariable("savingDollars", dollars),
+	spendDollars: numericVariable("spendDollars", dollars),
+	trueTotalDollars: numericVariable("trueTotalDollars", dollars),
+	taiknrLessTotalDollars: numericVariable("taiknrLessTotalDollars", dollars),
+	unreportedCalls: numericVariable("unreportedCalls", count),
+	unpricedCalls: numericVariable("unpricedCalls", count),
+} as const satisfies Record<FieldName, VariableDeclaration>;
+
+/**
+ * What taiknr declares to Jefferson: its fields, its variables once for the whole extension, and no
+ * instrument, because a user places taiknr's variables in a row of their own (`jefferson-instruments`,
+ * "No instrument is declared").
  */
 export const TAIKNR_REGISTRATION: Registration<"taiknr"> = {
 	extension: "taiknr",
 	fields: TAIKNR_FIELDS,
-	instruments: [
-		{
-			name: "context",
-			variables: {
-				contextInTurn: (readings) => count(readings, "contextInTurn"),
-				historyBefore: (readings) => count(readings, "historyBefore"),
-				totalContext: (readings) => count(readings, "totalContext"),
-				contextWindow: (readings) => count(readings, "contextWindow"),
-				approx,
-			},
-			defaultFormat: "$contextInTurn/$contextWindow $approx $bar",
-			defaultLabel: "taiknr ctx",
-			bar,
-		},
-		{
-			name: "archive",
-			variables: {
-				archiveItems: (readings) => count(readings, "archiveItems"),
-				archiveWithheld: (readings) => count(readings, "archiveWithheld"),
-				archiveStubbed: (readings) => count(readings, "archiveStubbed"),
-				withheld: (readings) => count(readings, "withheld"),
-				stubbed: (readings) => count(readings, "stubbed"),
-				approx,
-			},
-			defaultFormat: "$archiveItems $archiveWithheld to $archiveStubbed $approx",
-			defaultLabel: "taiknr arc",
-		},
-		{
-			name: "savings",
-			variables: {
-				savedTokensRequest: (readings) => count(readings, "savedTokensRequest"),
-				savedTokensSinceStart: (readings) => count(readings, "savedTokensSinceStart"),
-				savedDollarsRequest: (readings) => dollars(readings, "savedDollarsRequest"),
-				savedDollarsSinceStart: (readings) => dollars(readings, "savedDollarsSinceStart"),
-				withheld: (readings) => count(readings, "withheld"),
-				stubbed: (readings) => count(readings, "stubbed"),
-				recalled: (readings) => count(readings, "recalled"),
-				approx,
-			},
-			defaultFormat:
-				"$savedTokensRequest tok $savedDollarsRequest usd, $savedTokensSinceStart tokens not sent since start, $savedDollarsSinceStart usd net since start $approx",
-			defaultLabel: "taiknr save",
-		},
-		{
-			name: "recall",
-			variables: {
-				recalled: (readings) => count(readings, "recalled"),
-				deciding,
-				decidingItems: (readings) => count(readings, "decidingItems"),
-				approx,
-			},
-			defaultFormat: "$recalled tok $deciding $approx",
-			defaultLabel: "taiknr recall",
-		},
-	],
+	variables: TAIKNR_VARIABLES,
+	instruments: [],
 };
 
-/** One report per field this update carries, in the declaration's own field order. */
-export function buildFieldReports(publication: Publication): Report[] {
-	const reports: Report[] = [];
-	for (const field of Object.keys(TAIKNR_FIELDS) as FigureKey[]) {
-		if (!Object.hasOwn(publication, field)) continue;
-		const value = publication[field];
-		if (value !== undefined) reports.push({ extension: TAIKNR_REGISTRATION.extension, field, value });
-	}
-	return reports;
+/** One update per value this push carries, each field named as the table names it. */
+function reports(values: readonly (readonly [string, number | boolean])[]): Report[] {
+	return values.map(([field, value]) => ({ extension: TAIKNR_REGISTRATION.extension, field, value }));
+}
+
+/** The figure set as its seventeen updates. Every one is built before the first emit (design §3.5). */
+export function figureReports(figures: FigureSet): Report[] {
+	return reports(Object.entries(figures));
+}
+
+/** The decision indicator as its two updates: the flag as a boolean, and how many ids it asks about. */
+export function indicatorReports(indicator: { running: boolean; ids: number }): Report[] {
+	return reports([
+		["recallRunning", indicator.running],
+		["recallIds", indicator.ids],
+	]);
 }

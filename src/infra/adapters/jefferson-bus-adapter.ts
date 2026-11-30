@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { InstrumentSink } from "../../use-cases/instruments-publisher.js";
-import { buildFieldReports, TAIKNR_REGISTRATION } from "./jefferson-instruments-declaration.js";
+import type { Display, FigureSet } from "../../use-cases/ports.js";
+import { figureReports, indicatorReports, TAIKNR_REGISTRATION } from "./jefferson-instruments-declaration.js";
 
 const REGISTRATION_CHANNEL = "jefferson:registration";
 const UPDATE_CHANNEL = "jefferson:update";
@@ -14,15 +14,20 @@ function emit(pi: ExtensionAPI, channel: string, data: unknown): void {
 	}
 }
 
-/** The sink every publication reaches Jefferson through, reading `pi.events` only when it emits. */
-export function createJeffersonBusAdapter(pi: ExtensionAPI): InstrumentSink {
+/** Declare taiknr's fields and variables, once per session, before the first value is pushed. */
+export function declareVariables(pi: ExtensionAPI): void {
+	emit(pi, REGISTRATION_CHANNEL, TAIKNR_REGISTRATION);
+}
+
+/** The display every figure push and indicator push reaches Jefferson through, reading `pi.events` only when it emits. */
+export function createJeffersonBusAdapter(pi: ExtensionAPI): Display {
 	return {
-		register() {
-			emit(pi, REGISTRATION_CHANNEL, TAIKNR_REGISTRATION);
-		},
-		post(publication) {
+		pushFigures(figures: FigureSet) {
 			// Every report is built before the first emit, so a throw can never lose the rest of the update.
-			for (const report of buildFieldReports(publication)) emit(pi, UPDATE_CHANNEL, report);
+			for (const report of figureReports(figures)) emit(pi, UPDATE_CHANNEL, report);
+		},
+		pushIndicator(indicator) {
+			for (const report of indicatorReports(indicator)) emit(pi, UPDATE_CHANNEL, report);
 		},
 	};
 }

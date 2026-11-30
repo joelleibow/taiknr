@@ -1,55 +1,42 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { ArchivedToolOutput } from "../../domain/archived-output.js";
+import { type ArchivedItem, stampCommitted } from "../../domain/archived-output.js";
+import { removePending } from "../../domain/conversation-state.js";
 import { commitArchivedBatch } from "../../use-cases/commit-archived-batch.js";
-import type { ArchiveStore } from "../../use-cases/ports.js";
-import { toSettlementDrafts } from "../adapters/pi-archive-adapter.js";
+import type { ArchiveStore, ConversationStateHolder } from "../../use-cases/ports.js";
+import { readToolResultIds, toSettlementDrafts } from "../adapters/pi-archive-adapter.js";
 
 export function registerAgentBeforeSettleHandler(
 	pi: ExtensionAPI,
 	deps: {
 		store: ArchiveStore;
-		pendingOutputs: ArchivedToolOutput[];
+		conversation: ConversationStateHolder;
 		originalContentByEntryId: Map<string, unknown[]>;
 	},
 ): void {
 	pi.on("agent_before_settle", (event, ctx) => {
-		// 1. Read both sources once, and partition without mutating anything.
+		const state = deps.conversation.current();
+		// 1. Read both sources once and partition without mutating anything.
 		const branch = ctx.sessionManager.getBranch();
-		const branchToolResultIds = new Set(
-			branch.flatMap((entry) => (entry.type === "message" && entry.message.role === "toolResult" ? [entry.id] : [])),
-		);
+		const branchToolResultIds = readToolResultIds(branch);
 		const editedTargetIds = new Set(
 			[...branch, ...event.entries].flatMap((entry) => (entry.type === "context_edit" ? [entry.targetId] : [])),
 		);
-		const isCommittable = (item: ArchivedToolOutput) =>
-			branchToolResultIds.has(item.id) && !editedTargetIds.has(item.id);
-		const committable = deps.pendingOutputs.filter(isCommittable);
-		const dropped = deps.pendingOutputs.filter((item) => !isCommittable(item));
+		const isCommittable = (item: ArchivedItem) => branchToolResultIds.has(item.id) && !editedTargetIds.has(item.id);
+		const committable = state.pendingItems.filter(isCommittable);
+		const dropped = state.pendingItems.filter((item) => !isCommittable(item));
 
-		const releaseDropped = () => {
-			for (const item of dropped) {
-				const index = deps.pendingOutputs.indexOf(item);
-				if (index !== -1) deps.pendingOutputs.splice(index, 1);
-				deps.originalContentByEntryId.delete(item.id);
-			}
-		};
+		// 2. The batch is stamped and its drafts built before anything is written.
+		const batch = stampCommitted(committable, state.turnOrdinal);
+		const drafts = toSettlementDrafts(batch, deps.originalContentByEntryId);
 
-		// 2. Nothing to commit: drop what the branch no longer admits and propose nothing.
-		if (committable.length === 0) {
-			releaseDropped();
-			return;
-		}
+		// 3. Write the batch and remove the ids the settlement settles, the dropped ones included.
+		const settledIds = new Set([...committable, ...dropped].map((item) => item.id));
+		if (batch.length > 0) commitArchivedBatch(batch, deps.store);
+		deps.conversation.update((current) => removePending(current, settledIds));
+		for (const id of settledIds) deps.originalContentByEntryId.delete(id);
 
-		// 3. Every draft is built before the store or either map changes, so a throw changes nothing.
-		const drafts = toSettlementDrafts(committable, deps.originalContentByEntryId);
-
-		// 4. Drain what is left into the store, then release the committed ids' content.
-		releaseDropped();
-		for (const item of commitArchivedBatch(deps.pendingOutputs, deps.store)) {
-			deps.originalContentByEntryId.delete(item.id);
-		}
-
-		// 5. Another extension's proposals keep their place; taiknr's follow them.
+		// 4. Nothing to commit proposes nothing; another extension's drafts keep their place.
+		if (batch.length === 0) return;
 		return { entries: [...event.entries, ...drafts] };
 	});
 }

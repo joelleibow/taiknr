@@ -6,7 +6,7 @@ import {
 	type TurnEndEvent,
 } from "@earendil-works/pi-coding-agent";
 import { expect, test } from "vitest";
-import type { ArchivedToolOutput } from "../../../src/domain/archived-output.js";
+import type { ArchivedItem } from "../../../src/domain/archived-output.js";
 import {
 	readArchiveBatchesFromBranch,
 	readEligibleArchivedIds,
@@ -57,9 +57,19 @@ function turnEnd(options: {
 	} as unknown as TurnEndEvent;
 }
 
-/** An archived item carrying just the fields this file asserts on. */
-function item(id: string, rawText = "x"): ArchivedToolOutput {
-	return { id, toolName: "bash", argsSummary: "", isError: false, stub: `[archived ${id}]`, rawText };
+/** An archived item carrying just the fields this file asserts on, and complete metrics. */
+function item(id: string, rawText = "x"): ArchivedItem {
+	return {
+		id,
+		toolName: "bash",
+		argsSummary: "",
+		isError: false,
+		stub: `[archived ${id}]`,
+		rawText,
+		stubSize: 0,
+		outputSize: 0,
+		measured: false,
+	};
 }
 
 /** The text of every text block in a draft's replacement content, in order. */
@@ -256,7 +266,7 @@ test("the side-store record carries the whole batch, unchanged and in order", ()
 	const batch = [item("aaaa1111"), item("bbbb2222")];
 
 	const drafts = toSettlementDrafts(batch, new Map());
-	const record = drafts[0] as { data: ArchivedToolOutput[] };
+	const record = drafts[0] as { data: ArchivedItem[] };
 
 	expect(record.data).toBe(batch);
 	expect(record.data).toEqual([item("aaaa1111"), item("bbbb2222")]);

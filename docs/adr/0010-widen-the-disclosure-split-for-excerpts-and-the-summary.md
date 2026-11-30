@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Accepted. Narrowed by [0013](0013-persist-a-rounds-metrics-in-taiknrs-own-entries.md), which replaces "the summary is state and not a record" with a summary entry of taiknr's own in the session file. Everything else here stands.
 
 ## Context
 

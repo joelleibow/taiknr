@@ -1,9 +1,5 @@
 import { lstatSync, readFileSync } from "node:fs";
-
-/** pi's thinking levels, as a local list because `src/config/` imports no pi package. */
-const SUMMARY_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
-
-export type SummaryThinkingLevel = (typeof SUMMARY_THINKING_LEVELS)[number];
+import { THINKING_LEVELS, type ThinkingLevel } from "../domain/thinking-level.js";
 
 export interface TaiknrConfig {
 	decisionThreshold: number;
@@ -16,7 +12,7 @@ export interface TaiknrConfig {
 	conversationSummaryEnabled: boolean;
 	conversationSummaryProvider: string | undefined;
 	conversationSummaryModel: string | undefined;
-	conversationSummaryThinkingLevel: SummaryThinkingLevel;
+	conversationSummaryThinkingLevel: ThinkingLevel;
 }
 
 /** The config file's name in both the agent directory and the project config directory. */
@@ -84,11 +80,11 @@ const FIELD_RULES: { readonly [K in keyof TaiknrConfig]: (value: unknown) => str
 	conversationSummaryProvider: (value) => (isNonEmptyString(value) ? undefined : "must be a non-empty string"),
 	conversationSummaryModel: (value) => (isNonEmptyString(value) ? undefined : "must be a non-empty string"),
 	conversationSummaryThinkingLevel: (value) =>
-		isThinkingLevel(value) ? undefined : `must be one of ${SUMMARY_THINKING_LEVELS.join(", ")}`,
+		isThinkingLevel(value) ? undefined : `must be one of ${THINKING_LEVELS.join(", ")}`,
 };
 
-function isThinkingLevel(value: unknown): value is SummaryThinkingLevel {
-	return SUMMARY_THINKING_LEVELS.some((level) => level === value);
+function isThinkingLevel(value: unknown): value is ThinkingLevel {
+	return THINKING_LEVELS.some((level) => level === value);
 }
 
 /** A parsed document and the path it came from, so a cross-field failure can name the file to fix. */

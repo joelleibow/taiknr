@@ -1,6 +1,6 @@
 # taiknr
 
-`taiknr` is a Pi coding-agent extension: it keeps large tool outputs out of the active prompt by replacing them with deterministic one-line stubs, and recalls a raw output at the tail of the user's message when a turn needs it back. Stubbing, recall, the opt-in conversation summary and the four instruments work end to end. The status readout and the `/taiknr` commands are still being built.
+`taiknr` is a Pi coding-agent extension: it keeps large tool outputs out of the active prompt by replacing them with deterministic one-line stubs, and recalls a raw output at the tail of the user's message when a turn needs it back. Stubbing, recall, the opt-in conversation summary, the figures and `/taiknr session` work end to end. The status readout, `/taiknr on` and `/taiknr off` are still being built.
 
 The config file is `pi-taiknr.json`, and the npm package is `pi-taiknr`.
 
@@ -15,9 +15,10 @@ The config file is `pi-taiknr.json`, and the npm package is `pi-taiknr`.
 - The question goes out in as many calls as it takes: candidates are packed into requests of at most 30 KB each, up to eight calls run at once, and one `classifierTimeoutMs` deadline covers them all.
 - Opted in, a small model writes a summary of the conversation after each response, and the next message's scoring carries it.
 - Recall leaves out an output another extension has edited or that the active branch no longer carries, and it writes nothing to the session file.
-- Four instruments are published to pi-jefferson 0.14.0 or later from the session start, and `jeffersonInstruments` turns them off without touching anything else.
+- Eighteen figures are kept current from the session start and pushed to a footer through pi-jefferson, and `jeffersonInstruments` stops the sending without touching anything else. Every figure is derived from pi's own numbers.
+- `/taiknr session` reports this session's figures on demand: pi's total, taiknr's own spend, the true total and the taiknr-less total, the tokens held back, the context use, and the sizes measured against the sizes still estimated.
 
-Not built yet: the status readout and the `/taiknr on` and `/taiknr off` commands. The [instruments](#instruments) cover part of what those were meant to show: `taiknr.recall` carries the last request's block and whether a classifier scoring is running, and the net dollars include recall's classifier spend and, when it is on, the summary's.
+Not built yet: the status readout and the `/taiknr on` and `/taiknr off` commands. The [figures](#figures) cover part of what those were meant to show: `$taiknr.recallRunning` says whether a classifier scoring is running, `$taiknr.spendDollars` is what the classifier and, when it is on, the summarizer have cost, and [`/taiknr session`](#taiknr-session) has the whole report.
 
 ## Stubbing
 
@@ -37,7 +38,7 @@ A stub hides an output from the model and nothing else. It is not redaction and 
 
 ### What stubbing costs
 
-Every stubbed output sits on disk twice, once as the tool result and once in its side-store record, so a session file roughly doubles the bytes of what it archived. The archive also grows with the branch and has no ceiling yet: a long session that archives output on many runs keeps every item.
+Every stubbed output sits on disk twice, once as the tool result and once in its side-store record, so a session file roughly doubles the bytes of what it archived. The archive is pruned at each compaction, when an item whose output fell before the previous compaction's kept boundary leaves it (ADR 0013). Between compactions it grows with the branch and has no other ceiling.
 
 ## Recall
 
@@ -94,7 +95,7 @@ A new user message is one scoring, however many calls it takes. A large archive 
 
 pi's footer and `/session` do not show that spend. pi totals the usage it records against a message or a tool result, and a classifier call an extension makes records nothing there, so the cost is real and invisible to pi.
 
-taiknr's own figures do show it. `savedDollarsRequest` and `savedDollarsSinceStart` subtract every classifier call taiknr made since the last priced request, and every summarizer call too when the summary is on, so the net dollars a session reports include those costs. The [instruments](#instruments) section has the details.
+taiknr's own figures do show it. `$taiknr.spendDollars` is every classifier call and, when the summary is on, every summarizer call taiknr has paid for, and `$taiknr.trueTotalDollars` adds that spend to pi's total. What the stubs saved is `$taiknr.savingDollars`: the stub saving, less the rewrites taiknr caused, less what recall's block cost. The [figures](#figures) section has the details.
 
 ### A message too long to split
 
@@ -129,7 +130,7 @@ Read those rows as single measurements, not as tight bounds. How well the summar
 Two things to know before you turn it on:
 
 - **It costs $0.0017 a response and about three seconds of a background call**, at the default thinking level, and you pay that on every settled run whether or not the next message uses the summary.
-- **You never wait for it.** It is written after the response has reached you, so a slow summarizer delays nothing. A summary is used only by a request whose newest assistant message is the one it was written for; a resumed session, a `/tree` jump or a summary that is late all fall back to scoring without one.
+- **You never wait for it.** It is written after the response has reached you, so a slow summarizer delays nothing, and a new user message cancels one still in flight. A summary is used only by a request whose newest assistant message is the one it was written for; a summary that is late, or one written for another branch, falls back to scoring without one. It is kept in the session file, so a resume or a `/tree` jump picks up the last one that still matches.
 
 To turn it on, set the flag and the pair. The example names the provider and model the measurements were made with:
 
@@ -151,107 +152,168 @@ The provider must be one pi can already call: log in to it, or put its key in th
 
 If the summarizer cannot be used — the model does not resolve, the provider has no credentials, or the call returns an error — taiknr shows one warning for the session, naming the settings to fix. That warning is separate from recall's, so a later classifier failure still warns. A summary in the wrong format is dropped without a warning.
 
-## Instruments
+## Figures
 
-taiknr publishes four instruments to pi-jefferson 0.14.0 or later: `taiknr.context`, `taiknr.archive`, `taiknr.savings` and `taiknr.recall`. Publishing is on by default. `jeffersonInstruments` turns the rows off and leaves stubbing, settlement, hydration and recall exactly as they are.
+taiknr keeps nineteen figures current and renders none of them. Each one is a variable named `$taiknr.<name>`, so it goes in any pi-jefferson instrument's format: `"format": "$taiknr.tokensHeldBack tok held back"`, or `$bar(taiknr.contextPercent)` to draw one as a bar. taiknr declares no instrument of its own, so which instrument carries a figure, where the row sits, its label and its colour are your configuration in `~/.pi/agent/pi-jefferson.json`.
 
-Jefferson draws the rows. taiknr posts numbers and booleans and renders nothing itself, so where the rows sit, what they say, their label and their colour are ordinary Jefferson configuration in `~/.pi/agent/pi-jefferson.json`. An example set is below. With Jefferson absent the posts reach no listener: no row appears, nothing throws, and nothing else changes.
+This needs pi-jefferson 0.17.0 or later, the first release carrying shared variables and custom instruments, and pi 1.5.2 or later. That release was unreleased when this was written, so the development dependency in this repository is pinned to commit `8b8903f`, whose package reports itself as 0.1.1, until it lands. With pi-jefferson absent the posts reach no listener: no row appears, nothing throws, and nothing else changes. With one older than that release, the registration is refused with one warning, and the footer shows nothing from taiknr.
 
-### What stubbing does to pi's own context figure
+Publishing is on by default. `jeffersonInstruments` stops the sending and leaves stubbing, settlement, hydration, recall and the records exactly as they are.
 
-After a settlement replaces a tool output, the branch carries a `context_edit` newer than the last reply. At that moment pi stops trusting the provider's usage: it sums characters ÷ 4 over the whole projection instead, and keeps doing that until the next reply lands. So anyone watching pi's context figure sees it fall after a settled run and jump back when the next reply lands: two moves over a change that made the prompt smaller.
+The four instruments an earlier version registered are gone, and the names below replace them:
 
-That estimate is low, and how low depends on the model. On Anthropic models it lands 38–41% below the next request's real prompt, measured at 33 consecutive settlements in one session; on the one deepseek session measured it is a few percent. It is pi's own rule and not a setting, so nothing in taiknr changes it.
+| Retired instrument | What to use instead |
+|---|---|
+| `taiknr.context` | `$taiknr.contextTokens` and `$taiknr.contextPercent`, with Jefferson's own `$contextWindow` for the window. `contextInTurn`, `historyBefore`, `totalContext` and the uncalibrated `~` flag have no successor. |
+| `taiknr.archive` | `$taiknr.sizesMeasured` and `$taiknr.sizesEstimated`. The old item and archive totals (`archiveItems`, `archiveWithheld`, `archiveStubbed`) have no successor. |
+| `taiknr.savings` | `$taiknr.tokensHeldBackTurn`, `$taiknr.tokensHeldBack`, `$taiknr.stubSavingDollars`, `$taiknr.rewriteDollars`, `$taiknr.recallDollars`, `$taiknr.savingDollars`, `$taiknr.spendDollars`, `$taiknr.trueTotalDollars`, `$taiknr.taiknrLessTotalDollars`, `$taiknr.unreportedCalls`, `$taiknr.unpricedCalls` and `$taiknr.stubActiveTurns`. |
+| `taiknr.recall` | `$taiknr.recallRunning` and `$taiknr.recallIds`. |
 
-Three consequences matter beyond the size of the gap:
+Nothing in them is a ratio between two estimators any more, and there is no flag for how well calibrated a figure is: every one is derived from pi's own numbers (ADR 0014).
+
+### What pi's context figure does mid-round
+
+taiknr edits the conversation after every settled run, and pi stops trusting the provider's usage the moment an edit is newer than the last reply: it estimates the whole context at characters ÷ 4 instead, and keeps doing that until the next reply lands. So mid-flight, pi's own context figure jumps once taiknr has edited the conversation, and settles back when the response arrives. That is pi's rule, not a taiknr setting, and nothing in taiknr changes it.
+
+The estimate pi falls back to is low, and how low depends on the model. On Anthropic models it landed 38–41% below the next request's real prompt, measured at 33 consecutive settlements in one session; on the one deepseek session measured it is a few percent. Three consequences matter beyond the size of the gap:
 
 - pi's pre-run compaction check runs on the same estimate, so after a settled run and until a reply arrives, pi checks against a number that is low by that much.
-- Right after a compaction pi's figure is `null`, while taiknr's is still a number.
+- Right after a compaction, pi's figure is `null`.
 - A recall block counts in a request's usage and never in the persisted history, so the two measurements part company on a recalling turn.
 
-`taiknr.context` is the reading for these. Its default format shows `contextInTurn`, the request the provider bills with recall's block: k × taiknr's estimate while the request is in flight, and the provider's own prompt count once its reply lands, on OpenRouter models as on Anthropic. Its bar reads that figure's share of the model's window. `$totalContext`, the persisted history, is the figure that never swaps estimators mid-stream: it moves by what was added and stubbed, not by 40% at once, and it is never `null`. A format naming `$bar` draws the bar, and a session whose host reports no window gets an empty track rather than a wrong fill.
+`$taiknr.contextTokens` is taiknr's reading for these: the last context count the model itself reported for this branch, which does not move between responses. `$taiknr.contextPercent` is that count over the model's window, and a format that names `$bar(taiknr.contextPercent)` draws it. Where the branch holds no valid response yet, the figure falls back to pi's own estimate; where a compaction sits on the branch and no valid response follows it, it reads 0 tokens and 0 percent, which is the one case with no count behind it.
+
+`$taiknr.pendingArchive` is the drop in advance. It shows up as soon as a round's tool result comes in and reads 0 again in the same update where `$taiknr.contextTokens` drops, so a high context beside a high `$taiknr.pendingArchive` means the next reply will read smaller.
 
 ### What each figure means
 
-The figures overlap, so they are never added together. `recalled` is part of `contextInTurn`, and `historyBefore` differs from `contextInTurn` by exactly the request's saving.
+Every figure is derived from pi's own persisted numbers, and none is a tokenizer's guess: the totals are pi's own, every size is pi's own estimator or a count a provider's numbers measured, and the money is the cost pi persisted plus a counterfactual priced with pi's own cost function (ADR 0014).
 
-- `contextInTurn`: the request as sent, recall block included.
-- `historyBefore`: the same request with every stub replaced by the raw text it stands for, and the block removed.
-- `withheld`: the raw text those stubs replaced.
-- `stubbed`: the stub text standing in its place.
-- `recalled`: recall's block in this request.
-- `totalContext`: the persisted history after taiknr's edits, and never the recall block, which lives in one request and in no history.
+- `contextTokens`: the last context count the model reported for this branch. It does not move between responses.
+- `contextPercent`: that count over the model's window, as a percentage.
+- `tokensHeldBackTurn`: this turn's held back, which is room in the context now.
+- `tokensHeldBack`: the conversation's held back, summed over its turns. A stub carried by ten turns counts ten times, so this figure can pass the size of the window, and that is not a fault.
+- `pendingArchive`: the tokens the next reply stops sending once this round's tool results are stubbed: each pending result still on the branch, plus each item committed since the last reply, at its output's size less its stub's. It appears once a round's tool results come in, holds after the round ends, and clears in the update where `contextTokens` drops.
+- `recallRunning`: `deciding` while a classifier scoring runs, `idle` otherwise. A summary never moves it.
+- `recallIds`: how many archived items that scoring is asking about, and 0 while none runs.
+- `sizesMeasured`: how many archived items carry an output size a provider's own numbers measured.
+- `sizesEstimated`: how many still carry pi's estimate.
+- `stubActiveTurns`: the average number of turns a committed stub stays in use before a compaction ends it.
+- `stubSavingDollars`: what the stubs saved, at the rate each request really paid.
+- `rewriteDollars`: the cache writes taiknr caused, less the cache refreshes its stubs spared. It is signed.
+- `recallDollars`: what recall's block cost beyond a request that carried none. It is at most 0.
+- `savingDollars`: the three added: the stub saving, less rewrites caused, less recall's cost.
+- `spendDollars`: taiknr's own decision and summary calls, as the providers reported them.
+- `trueTotalDollars`: pi's total plus taiknr's spend.
+- `taiknrLessTotalDollars`: pi's total plus the saving, which is what the session would have cost without taiknr.
+- `unreportedCalls`: calls that came back with no usage, so each one carries a size and no cost.
+- `unpricedCalls`: calls that came back with tokens at $0, which is a model with no listed price.
 
-Three more describe the archive rather than one request: `archiveItems`, `archiveWithheld` and `archiveStubbed` count the whole store, which keeps items from before a compaction, so `archiveWithheld` is larger than a request's `withheld` once the branch has been compacted.
+The figures overlap, so they are never added together: `tokensHeldBackTurn` and `pendingArchive` are inside the context in use, and `tokensHeldBack` is a sum over turns rather than the context in use.
 
-Every token figure is a character estimate times one ratio, `k`: the prompt tokens of the newest valid reply for a provider and model, divided by the estimate of the request that produced it. One ratio is kept per provider and model and seeded from the session's branch at start. A model with no ratio of its own borrows the ratio of the model measured most recently until its own first reply is measured, so a model switch starts uncalibrated but not at the raw estimate; `k` is 1 only while no model has been measured on the branch or in this run.
+Four numbers are computed and never published: pi's pre-request estimate, how far off that estimate was, the cache-liveness threshold taiknr infers for each model, and the context window's size. The first three are taiknr's own diagnostics, and the window is pi's to show.
 
-The `~` beside a figure means the provider and model it was posted under have no live sample yet, and the figure is uncalibrated: `k` is a seed read from the branch, another model's ratio borrowed until this one replies, or 1 while nothing has been measured. The flag never means exact, and there is no second flag. Once a reply from that model has been measured, the flag turns off and the figures are calibrated estimates rather than raw ones.
+The totals are not since-start any more. They are folded from taiknr's own entries in the session file, so a `/resume`, a `/fork` or a `/reload` continues them, and `/new` is the only thing that begins again at zero. A session that predates this version has no such entries, so its figures cover the rounds recorded since the upgrade.
 
-Every token figure but one stays an estimate. `contextInTurn` becomes measured once its own reply lands, and the measured value is published only as `contextInTurn`: the saving is always computed from estimates, because subtracting a measured request from an estimated history would mix two different measurements.
+Nothing is clamped, so `savingDollars` reads negative whenever recall and the rewrites cost more than the stubs saved. The terms that make it negative are recall's block billed as input or written at the write rate, the recalling turn's rewrite, the classifier calls and, with the summary on, the summarizer's calls, all set against withheld text priced at the rate the request paid. A negative reading is the figure working rather than a fault, and no session is promised a non-negative one. `decisionThreshold` is the lever: raising it recalls fewer outputs, which shrinks the block.
 
-The four savings figures count from the moment the session started. `/new`, `/resume`, `/fork` and `/reload` each begin again at zero, and nothing is persisted, which is why the default format says *tokens not sent since start*: a stub carried by ten requests counts ten times, so the total can pass the size of the context it is in. All four are signed. The dollars are net of the cache rewrite taiknr caused, of recall's classifier spend and, when the summary is on, of the summarizer's spend. They show four decimals, and a negative too small to show renders `-0.0000` rather than losing its sign.
+The dollars are a counterfactual, priced per request: the text a stub kept off a request is priced at that request's own rate, scaled to the cost pi persisted for it, and what a taiknr-less pi would have paid to refresh its cache is credited. So the figure says what that one request would have cost without taiknr, not what the whole conversation would have cost: a request whose counterfactual prompt is above pi's compaction threshold is priced like any other, where a taiknr-less conversation would have compacted there. A provider outside the catalog's rates, a cost tier the smaller request avoided, or a cache read that covered only part of the prefix bias them, in directions that are known and sizes that are not.
 
-Nothing is clamped and nothing is credited to recall, so a session reads negative whenever recall really costs more than stubbing saves. The terms that make it negative are recall's block billed as input or written at the write rate, the recalling turn's rewrite, the classifier calls and, with the summary on, the summarizer's calls, all set against saved text priced at the read rate. A negative reading is the figure working rather than a fault, and no session is promised a non-negative one. `decisionThreshold` is the lever: raising it recalls fewer outputs, which shrinks the block.
+The saving errs in four named places, and none of them is corrected. It runs conservative because a compaction request taiknr makes cheaper is not counted, because refreshes a model switch ended are not credited, and because a round start whose prefix taiknr left unchanged can still read less than the whole previous prompt. It runs high where a metadata-only cache loss at a prompt-shaping boundary is charged to taiknr.
 
-The dollars are a counterfactual: they price the text a stub kept off the request at the cache rate that request's own response reported. A provider outside the catalog's rates, a cost tier the smaller request avoided, or a cache read that covered only part of the prefix all bias them, in directions that are known and sizes that are not.
+`$taiknr.recallRunning` reads `deciding` with `$taiknr.recallIds` beside it while a scoring runs, and `idle` with 0 once it ends. The pair is pushed as a scoring starts and as it ends, so it flashes rather than ticks: it moves for as long as the scoring runs, up to `classifierTimeoutMs`, and no elapsed time is published. A summary never moves it.
 
-The rewrite charge also runs low, and nothing here corrects it. On a route the [Recall](#recall) section does not cover, the charge is the one that understated the rewrite before this fix: Bedrock, the other Anthropic-format gateways, OpenRouter's `openai-completions` path, a proxy host, and a virtual model, because the edit follows the model the request names and not the one a router picks behind it. It runs low as well on a request taiknr failed to edit, on a request taiknr itself makes read zero (a prefix below the model's cache minimum, as pi's 2,020-token system and tools leave Haiku 4.5's 4,096 over an API key), on a request that read only part of its prefix from cache, and on the in-turn requests of a turn where another extension's block-level cache marker leaves taiknr room for one point (a top-level marker is automatic caching and leaves the tail cached): the block then goes out uncached, and every step re-sends the turn's tool-result tail as input while the figure charges only the block.
+### An example row
 
-`taiknr.recall` carries `recalled` for the last request, `deciding` for whether a classifier scoring is running (`deciding 12`, or `idle`), and `decidingItems` for the latest scoring's count on its own: 0 before any scoring, and it keeps that scoring's count after it ends, while `deciding` reads `idle`. A value that does not change repaints nothing, so the indicator flashes rather than ticks: one scoring moves it for as long as the scoring runs, up to `classifierTimeoutMs`, and no elapsed time is published. A summary never moves it.
-
-### Example rows
-
-Copy these into `~/.pi/agent/pi-jefferson.json`. The rows append to whatever is already there, and where they land is your choice.
+Copy this into `~/.pi/agent/pi-jefferson.json`. taiknr declares variables and no instrument, so each entry here is one of Jefferson's own instruments configured to show taiknr's figures; how the rows land is your choice.
 
 ```json
 {
   "rows": [
     [
-      { "instrument": "taiknr.context" },
-      { "instrument": "taiknr.recall", "align": "right" }
+      { "instrument": "context" },
+      { "instrument": "cost", "align": "right" }
     ],
     [
-      { "instrument": "taiknr.archive" },
-      { "instrument": "taiknr.savings", "align": "right" }
+      { "instrument": "tokens" },
+      { "instrument": "status", "align": "right" }
     ]
   ],
   "instruments": {
-    "taiknr.context": {
+    "context": {
       "label": "🗜️",
-      "format": "$contextInTurn/$contextWindow $approx $bar",
-      "style": { "fg": "accent" }
+      "format": "$taiknr.contextPercent% of window $bar(taiknr.contextPercent)"
     },
-    "taiknr.archive": {
-      "format": "$archiveItems items, $archiveWithheld withheld, $archiveStubbed stubbed $approx"
+    "cost": {
+      "label": "💵",
+      "format": "$taiknr.trueTotalDollars true, $taiknr.savingDollars saved"
     },
-    "taiknr.savings": {
-      "format": "$savedTokensSinceStart tok $savedDollarsSinceStart usd since start $approx"
+    "tokens": {
+      "label": "🪣",
+      "format": "$taiknr.tokensHeldBackTurn this turn, $taiknr.tokensHeldBack in all"
     },
-    "taiknr.recall": {
-      "format": "$recalled tok $deciding $approx"
+    "status": {
+      "label": "recall",
+      "format": "$taiknr.recallRunning $taiknr.recallIds"
     }
   }
 }
 ```
 
-The `$bar` in `taiknr.context` makes that instrument fill the spare columns of its row, so `taiknr.recall` beside it gets only its own text's width.
+`$bar(taiknr.contextPercent)` draws taiknr's percent as the bar, makes `context` fill the spare columns of its row, and takes the default warning and error colours at 70% and 90%. Every other rule is Jefferson's own:
 
-- A row entry takes `instrument` and `align` and nothing else. A label or a format inside a row rejects the whole file.
-- Format, label and style go in the `instruments` block, keyed by the same full name the row uses.
-- A format may name only variables its instrument declares. `taiknr.recall` declares no bar, so `$bar` there blanks it. `formats` is not accepted for any `taiknr.*` row.
-- An undeclared variable, an undeclared option or an unusable style refuses that one instrument, which renders blank and warns once; the others are unaffected.
-- Omit the `instruments` block entirely to get each instrument's default format and label.
+- A row entry takes `instrument` and `align` and nothing else.
+- Format, label and style go in the `instruments` block, keyed by the same name the row uses.
+- A format may name any shared variable, taiknr's and Jefferson's alike, so `$model` and `$taiknr.spendDollars` in one format is legal.
+- A misspelt variable, an option the instrument cannot take, or a format Jefferson cannot parse refuses what it can name, with one warning; pi-jefferson's configuration page lists every one of those warnings.
 
-This example ran through Jefferson 0.14.0's own configuration reader against taiknr's registration, registration first and file first, with no warning and all four names resolving.
+These settings follow pi-jefferson's documented configuration for the release carrying shared variables. They have not been run through that release's reader, because the release is not out yet; the first live check is a TUI session.
 
 ### Turning publishing off
 
-`"jeffersonInstruments": false` stops publishing and nothing else. Nothing registers and no figure is posted, so a `taiknr.*` row that is already in `pi-jefferson.json` reports `not a known instrument` at each start, which is Jefferson's own warning about a row it has no instrument for. `"enabled": false` still stops everything, publishing included, and a row already on screen stays there by the same rule.
+`"jeffersonInstruments": false` stops the sending and nothing else. No variable is declared and no figure is pushed, while staging, settlement, hydration, recall and the round records carry on as they do with it on, and `/taiknr session` reports the same figures it would report with it on. `"enabled": false` still stops everything, publishing included.
 
-The switch is read once, at session start. There is no `/taiknr` command yet, so turning publishing off today means editing the file and running `/reload`.
+The switch is read once, at session start, so turning publishing off today means editing the file and running `/reload`.
 
-A switch turned off in a session that has already posted values cannot clear them: Jefferson clears a field only when the session shuts down. The last figures stay on the row and go stale from then on. Nothing in taiknr reads a posted figure back, so a frozen row is only ever stale to the person reading it.
+A switch turned off in a session that has already pushed values cannot clear them: Jefferson clears a field only when the session shuts down. The last figures stay on the row and go stale from then on. Nothing in taiknr reads a pushed figure back, so a frozen row is only ever stale to the person reading it.
+
+## /taiknr session
+
+`/taiknr session` prints this session's figures, worked out at that moment, and writes nothing. It is the only subcommand so far.
+
+```text
+taiknr session
+pi's total: $<piTotalDollars>
+taiknr's own spend: $<spendDollars>
+true total: $<trueTotalDollars>
+taiknr-less total: $<taiknrLessTotalDollars>
+saving: $<savingDollars> (stubs $<stubSavingDollars>, rewrites $<rewriteDollars>, recalls $<recallDollars>)
+tokens held back over the conversation: <tokensHeldBack>
+tokens held back this turn: <tokensHeldBackTurn>
+tokens pending archive: <pendingArchive>
+context: <contextTokens> tokens, <contextPercent>%
+sizes measured / estimated: <sizesMeasured> / <sizesEstimated>
+average turns a stub stays in use: <stubActiveTurns>
+If this session were taiknr-less it would of totalled $<taiknrLessTotalDollars>. That's right, despite taiknr's decision model usage (and maybe even conversation summaries) costing $<spendDollars>, the additional costs proved valuable by saving $<savingDollars>.
+Estimated total costs include estimates for <estimatedCalls> requests, <notPricedCalls> did not include the cost.
+```
+
+Dollars show four decimals with a negative's sign after the `$`, the percent and the average carry one decimal, and every count is an integer.
+
+The lines, in order. pi's total is every entry `/session` counts, branches you have left included. taiknr's own spend is the classifier's calls and, with the summary on, the summarizer's. The true total is pi's total plus that spend. The taiknr-less total is pi's total plus the saving, which is what the session would have cost without taiknr. The saving is split into what the stubs saved, what the rewrites cost and what recall cost. Then come the two held-back figures, the tokens pending archive, the context count and its percent, how many archived items carry a measured size against how many still carry pi's estimate, and the average turns a stub stays in use.
+
+The last two lines are Joel's sentence and its footnote. The sentence reads the same whether the saving is positive or negative, and its three figures are the taiknr-less total, taiknr's own spend, and the difference between the taiknr-less and true totals. The footnote counts the calls the total includes as estimates — calls that reported no usage, priced at today's catalog when the report runs — and the calls it leaves out, which reported tokens at $0 or whose model has no listed price.
+
+The report's money is higher than a live figure for the same session by the estimates it fills in, because the report is the one place they are.
+
+What it does in the cases worth knowing:
+
+- taiknr off, or its config rejected: one line naming the file to fix.
+- `/taiknr` with no argument, or any argument but `session`: one usage line.
+- A run still streaming: it does not wait, and the figures include the round in progress.
+- Print (`-p`) and JSON modes: nothing, because a notification is its only channel.
+
+The lines are asserted by tests. How a terminal renders a multi-line notification is unverified, and taiknr is not released yet, so the report is there for Joel's own visibility: a working figure, not a promise.
 
 ## Loading it
 
@@ -278,7 +340,7 @@ The project file counts only in a project Pi reports as trusted. taiknr looks in
 | `defaultDecisionModelProvider` | a non-empty string, the provider serving that model | `openrouter` |
 | `classifierTimeoutMs` | an integer from 1 to 2147483647: how long one scoring may take, in milliseconds, across every call it makes | `5000` |
 | `enabled` | `true` or `false` | `true` |
-| `jeffersonInstruments` | `true` or `false`: whether taiknr publishes its four `taiknr.*` instruments to pi-jefferson | `true` |
+| `jeffersonInstruments` | `true` or `false`: whether taiknr sends its figures to pi-jefferson | `true` |
 | `conversationSummaryEnabled` | `true` or `false`: whether a summary is written after each response and carried in the scoring | `false` |
 | `conversationSummaryProvider` | a non-empty string, the provider that serves the summarizer model; required once the summary is on | none |
 | `conversationSummaryModel` | a non-empty string, the summarizer model; required once the summary is on | none |
@@ -296,7 +358,7 @@ Set `minCharsToArchive` well below about 400 and a stub can be longer than the t
 
 `classifierTimeoutMs` bounds one scoring, across every call it makes: each call gets the time remaining, and a scoring whose calls have not all answered by then goes out without recall. `5000` is about fourteen times the slowest of the ten single calls measured before requests were split, and the slowest split request measured took 4,037 ms across 62 calls. That margin is there because the archive grows with the branch: too low a value turns a large archive into a recall outage that looks like recall not working, and a huge one makes a classifier that is down add that wait to every new user message, silently after the first warning. The range stops at 2147483647 because Node warns above it and fires the timer after 1 ms, which would make every call fail.
 
-`jeffersonInstruments` turns taiknr's instruments off and nothing else: staging, settlement, hydration and recall carry on, and only the published rows go away. `enabled` still stops every one of those. The [Instruments](#instruments) section says what each figure means and what a switch does to a value already on screen.
+`jeffersonInstruments` turns the sending off and nothing else: staging, settlement, hydration, recall and the round records carry on, and only the declaration and the pushed figures go away. `enabled` still stops every one of those. The [figures](#figures) section says what each figure means and what the switch does to a figure already on screen.
 
 The four `conversationSummary*` fields are covered under [Conversation summary](#conversation-summary), including what the summary costs and what it sends.
 
@@ -310,15 +372,20 @@ At every session start: a new `pi` process, `/new`, `/resume`, `/fork` or `/relo
 
 ### Upgrading, and rolling back
 
-An upgrade changes three things no setting asks for: the default classifier model becomes `typesafe/jev-1.14`, the default threshold becomes `0.55`, and the classifier starts receiving the first 600 characters of each archived output. A `decisionThreshold` or `defaultDecisionModel` you set yourself keeps applying.
+The figures change moves taiknr to pi-jefferson's shared variables, replaces the four `taiknr.*` instruments, and starts recording the metrics in the session file. Four things follow, and none of them is a setting:
 
-A summary lives for the session only, so a resumed session's first message is scored without one.
+- The config files need no edit: `jeffersonInstruments` keeps its name, and no field was added or removed.
+- pi-jefferson must be 0.17.0 or later. An older Jefferson refuses taiknr's registration with one warning, and its footer shows nothing from taiknr.
+- The figures cover the rounds recorded since the upgrade. A session recorded before it has no round records, so its totals begin there, and an archived item from before it is sized from the text it carries and counted as estimated.
+- The summary's text is now kept in the session file, so a resumed session can score its first message with one.
 
-To roll back, remove the four `conversationSummary*` fields from both config files **before** installing the older version. The older loader rejects a key it does not know, and a rejected load turns taiknr off for the session. Nothing else needs undoing: stubs settled before the upgrade keep the argument summaries they were settled with, because a settled stub is never rewritten.
+An earlier upgrade changed three things no setting asked for: the default classifier model became `typesafe/jev-1.14`, the default threshold became `0.55`, and the classifier started receiving the first 600 characters of each archived output. A `decisionThreshold` or `defaultDecisionModel` you set yourself keeps applying.
+
+To roll back, remove the four `conversationSummary*` fields from both config files **before** installing the version before that upgrade. The older loader rejects a key it does not know, and a rejected load turns taiknr off for the session. Nothing else needs undoing: stubs settled before the upgrade keep the argument summaries they were settled with, because a settled stub is never rewritten. Going back from the figures change needs no edit at all: the config files are identical, the older taiknr reads the session file without seeing its entries, and the figures lose the rounds recorded under it.
 
 ### Turning it off
 
-`"enabled": false` makes taiknr do nothing for that session: no staging, no settlement, no hydration, no recall, no classifier calls, no summary and no instruments. Anything stubbed before you turned it off stays stubbed until it is back on. A valid off is silent, because a switch you set yourself needs no announcement.
+`"enabled": false` makes taiknr do nothing for that session: no staging, no settlement, no hydration, no recall, no classifier calls, no summary and no figures sent. Anything stubbed before you turned it off stays stubbed until it is back on. A valid off is silent, because a switch you set yourself needs no announcement.
 
 To flip it today, edit the file and run `/reload`. `/taiknr on` and `/taiknr off` arrive with the status command.
 

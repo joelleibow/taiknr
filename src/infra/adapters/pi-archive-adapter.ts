@@ -5,37 +5,29 @@ import type {
 	SessionEntry,
 	TurnEndEvent,
 } from "@earendil-works/pi-coding-agent";
-import type { ArchivedToolOutput, ToolOutputCandidate } from "../../domain/archived-output.js";
+import type { ArchivedItem, ArchivedToolOutput, ToolOutputCandidate } from "../../domain/archived-output.js";
 import type { ArchiveStore } from "../../use-cases/ports.js";
 
 export const TAIKNR_SIDE_STORE_TYPE = "taiknr-side-store";
 
 export class InMemoryArchiveStore implements ArchiveStore {
-	private readonly items = new Map<string, ArchivedToolOutput>();
+	private readonly items = new Map<string, ArchivedItem>();
 
-	size(): number {
-		return this.items.size;
-	}
-
-	get(id: string): ArchivedToolOutput | undefined {
+	get(id: string): ArchivedItem | undefined {
 		return this.items.get(id);
 	}
 
-	getAll(): ArchivedToolOutput[] {
+	getAll(): ArchivedItem[] {
 		return [...this.items.values()];
 	}
 
-	addBatch(items: ArchivedToolOutput[]): void {
+	addBatch(items: readonly ArchivedItem[]): void {
 		for (const item of items) this.items.set(item.id, item);
 	}
 
-	replaceAll(items: ArchivedToolOutput[]): void {
+	replaceAll(items: readonly ArchivedItem[]): void {
 		this.items.clear();
 		this.addBatch(items);
-	}
-
-	clear(): void {
-		this.items.clear();
 	}
 }
 
@@ -97,7 +89,7 @@ export function toToolOutputCandidates(
  * preserving any non-text content blocks) plus a taiknr-side-store custom entry.
  */
 export function toSettlementDrafts(
-	batch: ArchivedToolOutput[],
+	batch: readonly ArchivedItem[],
 	originalToolResultsByEntryId: ReadonlyMap<string, unknown[]>,
 ): SessionBoundaryDraft[] {
 	if (batch.length === 0) return [];
@@ -158,14 +150,19 @@ function carriesStub(edit: ContextEditEntry | undefined, stub: string): boolean 
 	return first?.type === "text" && first.text === stub;
 }
 
+/** The ids of the tool results on `entries`, which is where an archived item's tool result can sit. */
+export function readToolResultIds(entries: readonly SessionEntry[]): ReadonlySet<string> {
+	return new Set(
+		entries.flatMap((entry) => (entry.type === "message" && entry.message.role === "toolResult" ? [entry.id] : [])),
+	);
+}
+
 /**
  * The ids of the items that may be recalled: a tool-result entry with the item's id is on `entries`,
  * and the latest `context_edit` targeting it there carries taiknr's stub (design decision 5).
  */
 export function readEligibleArchivedIds(entries: SessionEntry[]): ReadonlySet<string> {
-	const toolResultIds = new Set(
-		entries.flatMap((entry) => (entry.type === "message" && entry.message.role === "toolResult" ? [entry.id] : [])),
-	);
+	const toolResultIds = readToolResultIds(entries);
 	const latestEditByTarget = new Map<string, ContextEditEntry>();
 	for (const entry of entries) {
 		if (entry.type === "context_edit") latestEditByTarget.set(entry.targetId, entry);

@@ -1,9 +1,12 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { TaiknrConfig } from "../../config/taiknr-config.js";
 import type { RelevanceScore } from "../../domain/recall.js";
-import type { ClassifierObserver } from "../../use-cases/instruments-publisher.js";
-import type { RelevanceScorer } from "../../use-cases/ports.js";
+import type { UnreportedCall } from "../../domain/request-facts.js";
+import { callAccounting } from "../../domain/usage.js";
+import type { Metrics, RelevanceScorer } from "../../use-cases/ports.js";
 import { type JevScoringChunk, packChunks, taskText } from "./jev-scoring-request.js";
+import { createPiSizeEstimatorAdapter } from "./pi-size-estimator-adapter.js";
+import { toDomainUsage } from "./pi-usage.js";
 
 const NO_MODEL = "the classifier model is not in pi's model catalog";
 const NO_MESSAGE = "the classifier call failed with no error message";
@@ -30,14 +33,15 @@ function answerProblem(answer: unknown, id: string): string | undefined {
 
 /**
  * Translate a plain-data scoring request into Pi classifier calls: one chunk per request under the
- * byte budget, at most eight in flight, one deadline, and the answers merged by id. The observer
- * hears one start and one end per scoring.
+ * byte budget, at most eight in flight, one deadline, and the answers merged by id. The metrics port
+ * hears one start, and one structured end from a `finally` so a throw reports it too.
  */
 export function createPiJevScorerAdapter(
 	ctx: ExtensionContext,
 	config: TaiknrConfig,
-	observer?: ClassifierObserver,
+	observer?: Metrics,
 ): RelevanceScorer {
+	const estimator = createPiSizeEstimatorAdapter();
 	return {
 		async score(request, _signal?: AbortSignal): Promise<RelevanceScore[] | undefined> {
 			// The catalog lookup is the one place the configured pair is resolved: no other model is asked.
@@ -60,7 +64,8 @@ export function createPiJevScorerAdapter(
 			const cancelled = () => ctx.signal?.aborted === true;
 			const probabilities = new Map<string, number>();
 			let spend = 0;
-			let sawSpend = false;
+			let unpricedCalls = 0;
+			const unreportedCalls: UnreportedCall[] = [];
 			let failure: string | undefined;
 
 			observer?.started(ids.length);
@@ -76,9 +81,18 @@ export function createPiJevScorerAdapter(
 					timeoutMs: remaining,
 					maxRetries: 0,
 				});
-				if (result.usage !== undefined) {
-					spend += result.usage.cost.total;
-					sawSpend = true;
+				// Every dispatched chunk's result goes through the three-way rule, so a reported call's cost,
+				// an unpriced call's count and an unreported call's size are each counted once.
+				const accounting = callAccounting(result.usage === undefined ? undefined : toDomainUsage(result.usage));
+				if (accounting.kind === "reported") spend += accounting.costDollars;
+				else if (accounting.kind === "unpriced") unpricedCalls += 1;
+				else {
+					unreportedCalls.push({
+						sentSize: estimator.estimate(JSON.stringify(chunk)),
+						provider: config.defaultDecisionModelProvider,
+						model: config.defaultDecisionModel,
+						kind: "classifier",
+					});
 				}
 				// A caller's cancel and the adapter's own abort both arrive as an aborted result; the
 				// caller's cancel is read from `ctx.signal` after every started call settles.
@@ -115,10 +129,12 @@ export function createPiJevScorerAdapter(
 					await runChunk(chunk);
 				}
 			};
-			await Promise.all(Array.from({ length: Math.min(CAP, chunks.length) }, worker));
-
-			// Immediately after every started call settles and before every exit: one point covers all of them.
-			observer?.finished(sawSpend ? { costTotal: spend } : undefined);
+			try {
+				await Promise.all(Array.from({ length: Math.min(CAP, chunks.length) }, worker));
+			} finally {
+				// One point covers every exit, a throw included: the indicator stops and the end is reported.
+				observer?.ended({ costDollars: spend, unreportedCalls, unpricedCalls });
+			}
 
 			// A caller's cancel wins: nothing recalled, no notice, and no partial merge.
 			if (cancelled()) return undefined;

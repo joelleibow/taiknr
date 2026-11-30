@@ -1,8 +1,8 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { expect, test } from "vitest";
 import { DEFAULT_TAIKNR_CONFIG, type TaiknrConfig } from "../../../src/config/taiknr-config.js";
+import { createPiSizeEstimatorAdapter } from "../../../src/infra/adapters/pi-size-estimator-adapter.js";
 import { createPiSummarizerAdapter } from "../../../src/infra/adapters/pi-summarizer-adapter.js";
-import type { InstrumentPublisher } from "../../../src/use-cases/instruments-publisher.js";
 import { createContextStub } from "../../support/fake-pi.js";
 import {
 	createSummarizerFake,
@@ -44,25 +44,12 @@ function fakeNotifier() {
 	return { calls, notifier: { notifyOnce: (message: string) => calls.push(message) } };
 }
 
-/** A spend recorder standing in for the publisher's `summarized`. */
-function fakeSpend() {
-	const calls: ({ costTotal: number } | undefined)[] = [];
-	return {
-		calls,
-		spend: { summarized: (spend: { costTotal: number } | undefined) => calls.push(spend) } as Pick<
-			InstrumentPublisher,
-			"summarized"
-		>,
-	};
-}
-
 /** An adapter over the fake's registry, plus everything the case asserts on. */
 function adapter(config: TaiknrConfig = CONFIG) {
 	const fake = createSummarizerFake();
 	const ctx = createContextStub({ cwd: "/tmp", trusted: true, modelRegistry: fake.modelRegistry });
 	const { calls: warnings, notifier } = fakeNotifier();
-	const { calls: spends, spend } = fakeSpend();
-	return { fake, warnings, spends, summarizer: createPiSummarizerAdapter(ctx, config, notifier, spend) };
+	return { fake, warnings, summarizer: createPiSummarizerAdapter(ctx, config, notifier) };
 }
 
 /** The one user message the fake's first call carried. */
@@ -71,14 +58,29 @@ function messageOf(fake: SummarizerFake): { content: string; role: string } {
 	return context.messages[0];
 }
 
+/** The sent size an unreported call's facts must carry: the prompt plus the one user message. */
+function sentSizeOf(fake: SummarizerFake): number {
+	const estimator = createPiSizeEstimatorAdapter();
+	return estimator.estimate(SYSTEM_PROMPT) + estimator.estimate(messageOf(fake).content);
+}
+
 test("U1: one call, the rendered conversation, the quoted system prompt and the default options", async () => {
 	const { fake, summarizer } = adapter();
 	fake.answer({ text: "Goal: g" });
 	const signal = new AbortController().signal;
 
-	const summary = await summarizer.summarize(ENTRIES, signal);
+	const result = await summarizer.summarize(ENTRIES, signal);
 
-	expect(summary).toBe("Goal: g");
+	expect(result.text).toBe("Goal: g");
+	// Every count 0 at cost 0 is an unreported call, carrying the size of what was sent.
+	expect(result.facts).toEqual({
+		unreportedCall: {
+			sentSize: sentSizeOf(fake),
+			provider: SUMMARIZER_TEST_PROVIDER,
+			model: SUMMARIZER_TEST_MODEL,
+			kind: "chat",
+		},
+	});
 	expect(fake.calls).toHaveLength(1);
 	expect(fake.calls[0].context).toEqual({
 		systemPrompt: SYSTEM_PROMPT,
@@ -105,20 +107,28 @@ test("U3: a configured level is passed unchanged", async () => {
 	expect(fake.calls[0].options).toMatchObject({ reasoning: "medium" });
 });
 
-test("U4: taiknr's own abort yields no summary and no warning, reports its spend, and a later error still warns once", async () => {
-	const { fake, summarizer, warnings, spends } = adapter();
+test("U4: taiknr's own abort yields no text and no warning, and reports the call as unreported", async () => {
+	const { fake, summarizer, warnings } = adapter();
 	fake.answer("hang");
 	const controller = new AbortController();
 
 	const aborted = summarizer.summarize(ENTRIES, controller.signal);
 	controller.abort();
 
-	expect(await aborted).toBeUndefined();
+	const result = await aborted;
+	expect(result.text).toBeUndefined();
 	expect(warnings).toEqual([]);
-	expect(spends).toEqual([{ costTotal: 0 }]);
+	expect(result.facts).toEqual({
+		unreportedCall: {
+			sentSize: sentSizeOf(fake),
+			provider: SUMMARIZER_TEST_PROVIDER,
+			model: SUMMARIZER_TEST_MODEL,
+			kind: "chat",
+		},
+	});
 
 	fake.answer("error");
-	expect(await summarizer.summarize(ENTRIES, new AbortController().signal)).toBeUndefined();
+	expect((await summarizer.summarize(ENTRIES, new AbortController().signal)).text).toBeUndefined();
 	expect(warnings).toHaveLength(1);
 });
 
@@ -126,7 +136,9 @@ test("U5: an error with an unaborted signal shows one warning naming both settin
 	const { fake, summarizer, warnings } = adapter();
 	fake.answer("error");
 
-	expect(await summarizer.summarize(ENTRIES, new AbortController().signal)).toBeUndefined();
+	const result = await summarizer.summarize(ENTRIES, new AbortController().signal);
+
+	expect(result.text).toBeUndefined();
 	expect(warnings).toHaveLength(1);
 	expect(warnings[0]).toContain("conversationSummaryProvider");
 	expect(warnings[0]).toContain("conversationSummaryModel");
@@ -136,18 +148,22 @@ test("U6: a summary outside the format is dropped with no warning", async () => 
 	const { fake, summarizer, warnings } = adapter();
 	fake.answer({ text: "no goal line here" });
 
-	expect(await summarizer.summarize(ENTRIES, new AbortController().signal)).toBeUndefined();
+	const result = await summarizer.summarize(ENTRIES, new AbortController().signal);
+
+	expect(result.text).toBeUndefined();
 	expect(warnings).toEqual([]);
 });
 
-test("U7: a model that does not resolve warns once and makes no call", async () => {
+test("U7: a model that does not resolve warns once, makes no call and reports no facts", async () => {
 	const { fake, summarizer, warnings } = adapter({
 		...CONFIG,
 		conversationSummaryProvider: "not-a-provider",
 		conversationSummaryModel: "not-a-model",
 	});
 
-	expect(await summarizer.summarize(ENTRIES, new AbortController().signal)).toBeUndefined();
+	const result = await summarizer.summarize(ENTRIES, new AbortController().signal);
+
+	expect(result).toEqual({ text: undefined, facts: undefined });
 	expect(warnings).toHaveLength(1);
 	expect(fake.calls).toEqual([]);
 });
@@ -218,4 +234,50 @@ test("U8: the branch renders as the user's and assistant's text and each tool ca
 	expect(messageOf(fake).content).toBe(
 		'user: read a.ts\n\nassistant: Reading\nit now\n\ntool call read({"path":"a.ts"})\n\ntool call bash({})',
 	);
+});
+
+test("U9: a call with a reported cost carries that cost, not an estimate", async () => {
+	const { fake, summarizer } = adapter();
+	fake.answer({ text: "Goal: g", input: 900, costTotal: 0.0021 });
+
+	const result = await summarizer.summarize(ENTRIES, new AbortController().signal);
+
+	expect(result.text).toBe("Goal: g");
+	expect(result.facts).toEqual({ spendDollars: 0.0021 });
+});
+
+test("U10: a call with a cost and no token counts is priced from the cost", async () => {
+	const { fake, summarizer } = adapter();
+	fake.answer({ text: "Goal: g", costTotal: 0.0021 });
+
+	const result = await summarizer.summarize(ENTRIES, new AbortController().signal);
+
+	expect(result.facts).toEqual({ spendDollars: 0.0021 });
+});
+
+test("U11: a call with token counts at cost 0 is unpriced", async () => {
+	const { fake, summarizer } = adapter();
+	fake.answer({ text: "Goal: g", input: 900 });
+
+	const result = await summarizer.summarize(ENTRIES, new AbortController().signal);
+
+	expect(result.text).toBe("Goal: g");
+	expect(result.facts).toEqual({ unpriced: true });
+});
+
+test("U12: a result with no usage is an unreported call with its sent size, provider and model", async () => {
+	const { fake, summarizer } = adapter();
+	fake.answer({ text: "Goal: g", omitUsage: true });
+
+	const result = await summarizer.summarize(ENTRIES, new AbortController().signal);
+
+	expect(result.text).toBe("Goal: g");
+	expect(result.facts).toEqual({
+		unreportedCall: {
+			sentSize: sentSizeOf(fake),
+			provider: SUMMARIZER_TEST_PROVIDER,
+			model: SUMMARIZER_TEST_MODEL,
+			kind: "chat",
+		},
+	});
 });

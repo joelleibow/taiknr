@@ -1,11 +1,30 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { hydrateArchiveStore } from "../../use-cases/hydrate-archive-store.js";
-import type { ArchiveStore } from "../../use-cases/ports.js";
-import { readArchiveBatchesFromBranch } from "../adapters/pi-archive-adapter.js";
+import type { ArchiveStore, ConversationStateHolder, ConversationSummaryState } from "../../use-cases/ports.js";
+import { restoreConversation } from "../../use-cases/restore-conversation.js";
+import { createPiRecordsAdapter } from "../adapters/pi-records-adapter.js";
+import { createSessionReader } from "../adapters/pi-session-totals-adapter.js";
+import { createPiSizeEstimatorAdapter } from "../adapters/pi-size-estimator-adapter.js";
 
-export function registerSessionTreeHandler(pi: ExtensionAPI, store: ArchiveStore): void {
+/**
+ * Restore the store, the marks and the summary after a `/tree` jump. The whole active branch is read
+ * before `replaceAll` runs, so a jump back to the same leaf restores what was there.
+ */
+export function registerSessionTreeHandler(
+	pi: ExtensionAPI,
+	store: ArchiveStore,
+	conversation: ConversationStateHolder,
+	summary: ConversationSummaryState,
+): void {
 	pi.on("session_tree", (_event, ctx) => {
-		// The whole active branch, read before `replaceAll` runs, so the branch left behind is dropped.
-		hydrateArchiveStore(readArchiveBatchesFromBranch(ctx.sessionManager.getBranch()), store);
+		restoreConversation(
+			{ kind: "tree", summary },
+			{
+				conversation,
+				store,
+				records: createPiRecordsAdapter(pi, ctx),
+				sessionReader: createSessionReader(ctx),
+				estimator: createPiSizeEstimatorAdapter(),
+			},
+		);
 	});
 }

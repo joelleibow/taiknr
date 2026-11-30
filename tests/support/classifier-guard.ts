@@ -1,7 +1,5 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-// shortcut: `@earendil-works/pi-ai` is not a declared dependency; it is hoisted through
-// `@earendil-works/pi-coding-agent` in the committed lockfile (package-lock.json:667), tests only (M10).
 import { classify } from "@earendil-works/pi-ai/api/typesafe-system-one";
 import type { ExtensionAPI, ProviderConfig } from "@earendil-works/pi-coding-agent";
 import { vi } from "vitest";

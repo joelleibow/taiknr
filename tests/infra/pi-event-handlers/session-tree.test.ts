@@ -1,16 +1,29 @@
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { expect, test, vi } from "vitest";
+import { createConversationStateHolder } from "../../../src/app/extension/conversation-state-holder.js";
+import { createConversationSummaryState } from "../../../src/app/extension/conversation-summary-state.js";
 import { createGatedPi } from "../../../src/app/extension/handler-gate.js";
 import { createSessionConfig } from "../../../src/config/session-config.js";
 import { DEFAULT_TAIKNR_CONFIG, TaiknrConfigError } from "../../../src/config/taiknr-config.js";
-import type { ArchivedToolOutput } from "../../../src/domain/archived-output.js";
+import type { ArchivedItem, ArchivedToolOutput } from "../../../src/domain/archived-output.js";
 import { InMemoryArchiveStore, TAIKNR_SIDE_STORE_TYPE } from "../../../src/infra/adapters/pi-archive-adapter.js";
 import { registerSessionTreeHandler } from "../../../src/infra/pi-event-handlers/session-tree.js";
 import { createContextStub, createFakePi } from "../../support/fake-pi.js";
+import { twoCompactionPath } from "../../support/two-compaction-path.js";
 
-/** An archived item carrying just the id this file asserts on. */
-function item(id: string): ArchivedToolOutput {
-	return { id, toolName: "bash", argsSummary: "", isError: false, stub: `[archived ${id}]`, rawText: "x" };
+/** An archived item carrying just the id this file asserts on, and complete metrics. */
+function item(id: string): ArchivedItem {
+	return {
+		id,
+		toolName: "bash",
+		argsSummary: "",
+		isError: false,
+		stub: `[archived ${id}]`,
+		rawText: "x",
+		stubSize: 0,
+		outputSize: 0,
+		measured: false,
+	};
 }
 
 /** The handler wired as the composition root wires it: a real store, a real branch, the gate. */
@@ -19,8 +32,10 @@ function harness(hook: (session: ReturnType<typeof createSessionConfig>) => void
 	const session = createSessionConfig();
 	const manager = SessionManager.inMemory();
 	const store = new InMemoryArchiveStore();
+	const conversation = createConversationStateHolder();
+	const summary = createConversationSummaryState();
 	hook(session);
-	registerSessionTreeHandler(createGatedPi(fake.pi, session), store);
+	registerSessionTreeHandler(createGatedPi(fake.pi, session), store, conversation, summary);
 
 	/** Fire the recorded `session_tree` handler against the branch as it stands. */
 	function tree() {
@@ -33,7 +48,7 @@ function harness(hook: (session: ReturnType<typeof createSessionConfig>) => void
 		return manager.appendCustomEntry(TAIKNR_SIDE_STORE_TYPE, batch);
 	}
 
-	return { manager, session, store, tree, archive };
+	return { manager, session, store, conversation, summary, tree, archive };
 }
 
 function ready(session: ReturnType<typeof createSessionConfig>): void {
@@ -56,7 +71,7 @@ test("navigating to a branch that diverges before them empties the archive", () 
 	test_.archive([item("aaaa1111")]);
 	test_.archive([item("bbbb2222")]);
 	test_.tree();
-	expect(test_.store.size()).toBe(2);
+	expect(test_.store.getAll()).toHaveLength(2);
 
 	test_.manager.branch(anchorId);
 	test_.tree();
@@ -78,6 +93,31 @@ test("navigating back restores the items", () => {
 	expect(test_.store.getAll().map(({ id }) => id)).toEqual(["aaaa1111", "bbbb2222"]);
 });
 
+test("a tree jump clears the previous request the state held", () => {
+	const test_ = harness();
+	test_.archive([item("aaaa1111")]);
+	test_.conversation.update((state) => ({
+		...state,
+		previousRequest: {
+			entryId: "e1",
+			provider: "anthropic",
+			model: "claude",
+			timestampMs: 1,
+			usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, costTotal: 0 },
+			valid: true,
+			heldBack: 0,
+			blockState: null,
+			recalledIds: [],
+			thinkingLevel: "off",
+			sigma: undefined,
+		},
+	}));
+
+	test_.tree();
+
+	expect(test_.conversation.current().previousRequest).toBeUndefined();
+});
+
 test("a second hydration over one branch changes nothing", () => {
 	const test_ = harness();
 	test_.archive([item("aaaa1111")]);
@@ -87,6 +127,16 @@ test("a second hydration over one branch changes nothing", () => {
 	test_.tree();
 
 	expect(test_.store.getAll()).toEqual(once);
+});
+
+test("an item the derivation prunes is absent from the restored store", () => {
+	const test_ = harness();
+	const { prunedId, keptId } = twoCompactionPath(test_.manager, test_.archive);
+
+	test_.tree();
+
+	expect(test_.store.getAll().map(({ id }) => id)).toEqual([keptId]);
+	expect(test_.store.getAll().map(({ id }) => id)).not.toContain(prunedId);
 });
 
 test("a branch carrying no archive leaves the store empty and prints nothing", () => {

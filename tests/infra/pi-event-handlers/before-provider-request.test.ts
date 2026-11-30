@@ -44,7 +44,7 @@ const RECALLING = payload([{ role: "user", content: [text("own"), text("block", 
 
 /** The state one session's three writers share, as the composition root builds it. */
 function emptyState(): PayloadCacheState {
-	return { recallBlock: null, carrier: null, nextCarrier: null, applied: null };
+	return { recallBlock: null, carrier: null, nextCarrier: null, applied: null, responsePlacement: null };
 }
 
 function harness(
@@ -151,6 +151,7 @@ test("a payload the adapter cannot copy leaves no placement behind: compute firs
 		carrier,
 		nextCarrier: { index: 1, fingerprint: "other", block: "block" },
 		applied: { carrierRead: null, block: "cached" },
+		responsePlacement: null,
 	};
 	const { fire } = harness({ state });
 	const withGetter = { ...RECALLING };

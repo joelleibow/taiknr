@@ -7,10 +7,15 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { SessionConfig } from "../../config/session-config.js";
 import { formatRecalledContext } from "../../domain/recall.js";
-import { tokenEstimate } from "../../domain/token-estimate.js";
-import type { InstrumentsHolder } from "../../use-cases/instruments-publisher.js";
+import { createMetrics } from "../../use-cases/apply-call-accounting.js";
 import type { PayloadCacheState } from "../../use-cases/payload-cache.js";
-import type { ArchiveStore, ConversationSummaryState } from "../../use-cases/ports.js";
+import type {
+	ArchiveStore,
+	ConversationStateHolder,
+	ConversationSummaryState,
+	DisplayHolder,
+} from "../../use-cases/ports.js";
+import { indicatorPush } from "../../use-cases/publish-figures.js";
 import type { RecallCache } from "../../use-cases/recall-relevant-context.js";
 import { recallRelevantContext } from "../../use-cases/recall-relevant-context.js";
 import { readEligibleArchivedIds } from "../adapters/pi-archive-adapter.js";
@@ -22,21 +27,21 @@ import {
 import { createPiJevScorerAdapter } from "../adapters/pi-jev-scorer-adapter.js";
 import { createOncePerSessionNotifier } from "../adapters/pi-notifier-adapter.js";
 
-/** The reserve pi's own threshold uses: the model's override, then the setting, then pi's default. */
+/** The reserve pi's compaction settings leave, from the model's own override or the default chain. */
 function resolveReserveTokens(
 	compaction: CompactionSettings | undefined,
 	model: { provider: string; id: string } | undefined,
 ): number {
-	// shortcut: pi exposes no resolved reserve accessor, so this repeats the chain settings-manager.js
-	// L654-683 applies; it drifts if pi adds a step. Upgrade when pi exposes the resolved value.
+	// shortcut: pi exposes no resolved reserve accessor, so this repeats the chain settings-manager
+	// L654-683 applies, and it drifts.
 	const override = model === undefined ? undefined : compaction?.modelOverrides?.[`${model.provider}/${model.id}`];
 	return override?.reserveTokens ?? compaction?.reserveTokens ?? DEFAULT_COMPACTION_SETTINGS.reserveTokens;
 }
 
 /**
- * Recall's request bridge: score the archive against the latest user prompt and append what is
- * recalled to that message (design decision 2). Registering on `context_with_system` keeps every
- * system message, the mid-conversation ones included, where the host put it (design decision 1).
+ * Recall's request bridge: score the archive, append the recalled block and report the request's three
+ * facts to the metrics port. Registering on `context_with_system` keeps every system message, the
+ * mid-conversation ones included, where the host put it (ADR 0007).
  */
 export function registerContextHandler(
 	pi: ExtensionAPI,
@@ -44,18 +49,21 @@ export function registerContextHandler(
 		config: SessionConfig;
 		store: ArchiveStore;
 		recallCache: RecallCache;
-		holder: InstrumentsHolder;
+		conversation: ConversationStateHolder;
+		displays: DisplayHolder;
 		payloadCache: PayloadCacheState;
 		summary: ConversationSummaryState;
 	},
 ): void {
-	// One cell and one notifier per registration, which is one per factory call, so one per session.
+	// One cell and two notifiers per registration, so one per session: the classifier's own notice and
+	// the invalid scoring fact's beside it.
 	let current: ExtensionContext;
 	const notifier = createOncePerSessionNotifier(() => current);
+	const invalidFact = createOncePerSessionNotifier(() => current);
 
 	pi.on("context_with_system", async (event, ctx) => {
 		// Cell (a) is this request's block and never an earlier request's, so it clears before every
-		// return below rather than after the work (D4).
+		// return below (D4).
 		deps.payloadCache.recallBlock = null;
 		// The cell carries this event's ctx, so a notice reaches the request that failed.
 		current = ctx;
@@ -64,30 +72,49 @@ export function registerContextHandler(
 		// The gate at the composition root is the whole inertness mechanism for this handler (D3).
 		if (state.status !== "ready") return;
 
-		const prompt = extractLatestUserPrompt(event.messages);
-		if (prompt === undefined) return;
+		// The request's three facts, read once so every path below reports the same reading: pi's own
+		// pre-request estimate, the window beside it, and the thinking level in force. The recalled ids
+		// are each path's own, and empty on every path but the one that appends the block.
+		const reading = ctx.getContextUsage();
+		const estimatedTokens = reading?.tokens ?? undefined;
+		const window = reading?.contextWindow;
+		const thinkingLevel = pi.getThinkingLevel();
+		const metrics = createMetrics({
+			conversation: deps.conversation,
+			indicator: indicatorPush(deps.displays),
+			invalidFact,
+		});
+		const report = (recalledIds: string[]): void =>
+			metrics.requestFacts({ recalledIds, estimatedTokens, thinkingLevel });
 
-		// Pi's own window for the routed model, which is the window its limits use (ruling 4).
-		const window = ctx.getContextUsage()?.contextWindow;
-		if (window === undefined) return;
+		const prompt = extractLatestUserPrompt(event.messages);
+		if (prompt === undefined) {
+			report([]);
+			return;
+		}
+
+		// Pi's window for the routed model, which its limits are read against (ruling 4).
+		if (window === undefined) {
+			report([]);
+			return;
+		}
 
 		const reserve = resolveReserveTokens(pi.getSettings().compaction, ctx.model);
 		const estimate = event.messages.reduce((total, message) => total + estimateTokens(message), 0);
-		// Pi's own chars/4 rule inverted, so nothing here holds a second tokenizer (ruling 4).
+		// Pi's chars-per-token ratio, inverted, so the block's budget stays in the units recall measures.
 		const budgetCharacters = 4 * (window - reserve - estimate);
-		if (budgetCharacters <= 0) return;
+		if (budgetCharacters <= 0) {
+			report([]);
+			return;
+		}
 
-		// Every value this request needs is built before the request changes.
+		// Every value is read before the recall runs, and the summary is used only on an exact key match.
 		const branch = ctx.sessionManager.getBranch();
-		const eligibleIds = readEligibleArchivedIds(branch);
-		// The summary covers the conversation before this request's message, so its key is the newest
-		// assistant entry before the last user message. An undefined key on either side never matches.
-		const lastUser = branch.findLastIndex((entry) => entry.type === "message" && entry.message.role === "user");
-		const key = lastUser === -1 ? undefined : newestAssistantEntryId(branch.slice(0, lastUser));
+		const lastUserIndex = branch.findLastIndex((entry) => entry.type === "message" && entry.message.role === "user");
+		const key = lastUserIndex === -1 ? undefined : newestAssistantEntryId(branch.slice(0, lastUserIndex));
 		const stored = deps.summary.current();
-		const summary = key !== undefined && stored?.key === key ? stored.text : undefined;
-		// The publisher installed for this session observes the call, and is a no-op while the instruments are off.
-		const scorer = createPiJevScorerAdapter(ctx, state.config, deps.holder.current());
+		const summary = key === undefined || stored?.key !== key ? undefined : stored.text;
+		const scorer = createPiJevScorerAdapter(ctx, state.config, metrics);
 		const outputs = await recallRelevantContext(
 			{
 				promptKey: prompt.promptKey,
@@ -95,18 +122,21 @@ export function registerContextHandler(
 				decisionThreshold: state.config.decisionThreshold,
 				signal: ctx.signal,
 				budgetCharacters,
-				eligibleIds,
+				eligibleIds: readEligibleArchivedIds(branch),
 				summary,
 			},
 			{ store: deps.store, scorer, notifier, cache: deps.recallCache },
 		);
-		if (outputs.length === 0) return;
+		if (outputs.length === 0) {
+			report([]);
+			return;
+		}
 
-		// The exact text recall appends, written where the payload handler reads it: one request's block.
 		const block = formatRecalledContext(outputs);
 		deps.payloadCache.recallBlock = block;
-		// Measured here, after recall's messages exist, and evaluated by the publisher at the request that follows.
-		deps.holder.current().reportRecalled(() => ({ estimate: tokenEstimate(block) }));
+		// The block's own ids are this request's recalled set; the accounting cannot throw, so the block
+		// it built is never lost to a fault in it.
+		report(outputs.map((output) => output.id));
 		return { messages: appendRecalledContextToMessages(event.messages, prompt.messageIndex, outputs) };
 	});
 }

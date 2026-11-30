@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Superseded by [0012](0012-publish-figures-through-a-display-port.md).
 
 ## Context
 

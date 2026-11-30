@@ -1,9 +1,14 @@
 import { expect, test } from "vitest";
 import {
+	type ArchivedItem,
+	asArchivedItem,
 	buildStub,
+	census,
 	cutToUnits,
 	excerptOf,
+	itemViews,
 	shouldArchive,
+	stampCommitted,
 	summarizeArguments,
 	summarizeSingleLine,
 	type ToolOutputCandidate,
@@ -261,4 +266,98 @@ test("the pipe form of the wrapper is never stripped", () => {
 	const raw = "Script completed | Wall time 1.2s | Output: keep me";
 
 	expect(excerptOf(raw)).toBe(raw);
+});
+
+/** An archived item whose fields a case overrides only where it cares. */
+function item(overrides: Partial<ArchivedItem> = {}): ArchivedItem {
+	return {
+		id: "a1b2c3d4",
+		toolName: "bash",
+		argsSummary: "{}",
+		isError: false,
+		stub: "[archived a1b2c3d4] bash({}) status=ok",
+		rawText: "x".repeat(6000),
+		stubSize: 20,
+		outputSize: 1500,
+		measured: false,
+		...overrides,
+	};
+}
+
+test("itemViews joins each store item with its eligibility and its mark, and views nothing the store lacks", () => {
+	const mark = { turn: 3, recalledTurns: 1 };
+	const views = itemViews([item()], new Set(["a1b2c3d4"]), new Map([["a1b2c3d4", mark]]));
+
+	expect(views).toEqual([{ item: item(), eligible: true, mark }]);
+});
+
+test("an item the eligible set does not name is ineligible", () => {
+	const [view] = itemViews([item()], new Set<string>(), new Map());
+
+	expect(view.eligible).toBe(false);
+});
+
+test("an item the marks do not name carries no mark", () => {
+	const [view] = itemViews([item()], new Set(["a1b2c3d4"]), new Map());
+
+	expect(view.mark).toBeUndefined();
+});
+
+test("asArchivedItem refuses each metrics property that is not well formed", () => {
+	const invalid: Partial<ArchivedItem>[] = [
+		{ stubSize: -1 },
+		{ stubSize: 1.5 },
+		{ outputSize: -1 },
+		{ outputSize: Number.NaN },
+		{ measured: "yes" as unknown as boolean },
+		{ stubbedAtTurn: -1 },
+		{ stubbedAtTurn: 1.5 },
+		{ cacheWriteCost: -0.001 },
+		{ cacheWriteCost: Number.POSITIVE_INFINITY },
+	];
+
+	for (const overrides of invalid) {
+		expect(asArchivedItem(item(overrides))).toBeUndefined();
+	}
+});
+
+test("asArchivedItem accepts a complete item, a stubbed-at turn of 0 and an absent cache-write cost", () => {
+	expect(asArchivedItem(item())).toEqual(item());
+	expect(asArchivedItem(item({ stubbedAtTurn: 0 }))?.stubbedAtTurn).toBe(0);
+	expect(asArchivedItem(item({ cacheWriteCost: 0.004 }))?.cacheWriteCost).toBe(0.004);
+	expect(asArchivedItem(item())?.cacheWriteCost).toBeUndefined();
+});
+
+test("asArchivedItem refuses an old item whose metrics are incomplete", () => {
+	const { stubSize: _stubSize, outputSize: _outputSize, measured: _measured, ...old } = item();
+
+	expect(asArchivedItem(old)).toBeUndefined();
+});
+
+test("census counts a measured item and an estimated one", () => {
+	const views = [
+		itemViews([item({ measured: true })], new Set(["a1b2c3d4"]), new Map())[0],
+		itemViews([item({ id: "e5f6a7b8" })], new Set(["e5f6a7b8"]), new Map())[0],
+	];
+
+	expect(census(views)).toEqual({ measured: 1, estimated: 1 });
+});
+
+test("census over an empty view is 0 and 0", () => {
+	expect(census([])).toEqual({ measured: 0, estimated: 0 });
+});
+
+test("stampCommitted gives each item the turn it committed and leaves the item handed in untouched", () => {
+	const pending = item({ outputSize: 2300, measured: true, cacheWriteCost: 0.004 });
+
+	const [stamped] = stampCommitted([pending], 4);
+
+	expect(stamped).toEqual({ ...pending, stubbedAtTurn: 4 });
+	expect(pending.stubbedAtTurn).toBeUndefined();
+});
+
+test("stampCommitted replaces a stubbed-at turn the item already carried", () => {
+	const [stamped] = stampCommitted([item({ stubbedAtTurn: 2 })], 4);
+
+	expect(stamped.stubbedAtTurn).toBe(4);
 });

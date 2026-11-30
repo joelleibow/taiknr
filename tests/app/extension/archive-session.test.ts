@@ -1,12 +1,9 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-// shortcut: `@earendil-works/pi-ai` is not a declared dependency; it is hoisted through
-// `@earendil-works/pi-coding-agent` in the committed lockfile (package-lock.json:667), tests only (M10).
 import {
 	type FauxProviderHandle,
 	fauxAssistantMessage,
-	fauxProvider,
 	fauxText,
 	fauxToolCall,
 	type TranscriptContext,
@@ -15,27 +12,21 @@ import {
 	type AgentSession,
 	type AgentSettledEvent,
 	CONFIG_DIR_NAME,
-	createAgentSession,
-	DefaultResourceLoader,
 	type ExtensionAPI,
-	ModelRuntime,
-	SessionManager,
-	SettingsManager,
+	type SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import taiknr from "../../../src/app/extension/taiknr.js";
 import { CONFIG_FILE_NAME } from "../../../src/config/taiknr-config.js";
-import type { ArchivedToolOutput } from "../../../src/domain/archived-output.js";
+import { type ArchivedItem, type ArchivedToolOutput, asArchivedItem } from "../../../src/domain/archived-output.js";
+import { isValidRoundRecord, TAIKNR_ROUND_RECORD_TYPE } from "../../../src/domain/conversation-record.js";
 import { TAIKNR_SIDE_STORE_TYPE } from "../../../src/infra/adapters/pi-archive-adapter.js";
 import {
 	type ClassifierGuard,
-	classifierProviderExtension,
 	installClassifierGuard,
 	writeClassifierAgentConfig,
 } from "../../support/classifier-guard.js";
+import { BIG_TEXT, type Harness, IMAGE, type InlineExtension, sessionHarness } from "../../support/session-harness.js";
 
-const BIG_TEXT = "x".repeat(700);
-const IMAGE = { type: "image" as const, data: "iVBORw0KGgo=", mimeType: "image/png" };
 const STUB = `[archived {id}] big_out({}) status=ok (700 chars, 1 lines) preview: ${"x".repeat(180)}`;
 
 let guard: ClassifierGuard;
@@ -65,25 +56,6 @@ afterEach(() => {
 	rmSync(agentDirectory, { recursive: true, force: true });
 });
 
-type InlineExtension = (pi: ExtensionAPI) => void;
-
-/** The tool whose output is large enough to archive, carrying the image block that must survive. */
-function helperExtension(state: { session?: AgentSession; abortInTool: boolean }): InlineExtension {
-	return (pi) => {
-		pi.registerTool({
-			name: "big_out",
-			label: "Big Out",
-			description: "Returns big output",
-			parameters: { type: "object", properties: {} } as never,
-			execute: async () => {
-				// Un-awaited on purpose: `abort()` waits for idle, which from inside the tool is this run.
-				if (state.abortInTool) void state.session?.abort();
-				return { content: [{ type: "text", text: BIG_TEXT }, IMAGE], details: undefined };
-			},
-		});
-	};
-}
-
 /** Another extension that redacts the latest tool result at the settlement boundary. */
 function competitorExtension(): InlineExtension {
 	return (pi) => {
@@ -104,70 +76,6 @@ function competitorExtension(): InlineExtension {
 			};
 		});
 	};
-}
-
-type Harness = {
-	errors: unknown[];
-	faux: FauxProviderHandle;
-	session: AgentSession;
-	state: { session?: AgentSession; abortInTool: boolean };
-};
-
-/** A real session over an in-memory branch and a faux model, with no network and no real agent dir. */
-async function sessionHarness(
-	options: {
-		abortInTool?: boolean;
-		beforeTaiknr?: InlineExtension[];
-		afterTaiknr?: InlineExtension[];
-		settings?: Parameters<typeof SettingsManager.inMemory>[0];
-		projectTrusted?: boolean;
-	} = {},
-): Promise<Harness> {
-	const state: { session?: AgentSession; abortInTool: boolean } = { abortInTool: options.abortInTool ?? false };
-	const faux = fauxProvider();
-	const modelRuntime = await ModelRuntime.create({
-		authPath: join(agentDirectory, "auth.json"),
-		modelsPath: null,
-		allowModelNetwork: false,
-		refreshOnCreate: false,
-	});
-	modelRuntime.registerNativeProvider(faux.provider);
-	const settingsManager = SettingsManager.inMemory(options.settings, {
-		projectTrusted: options.projectTrusted ?? false,
-	});
-	const resourceLoader = new DefaultResourceLoader({
-		cwd: workDirectory,
-		agentDir: agentDirectory,
-		settingsManager,
-		extensionFactories: [
-			classifierProviderExtension,
-			...(options.beforeTaiknr ?? []),
-			taiknr,
-			...(options.afterTaiknr ?? []),
-			helperExtension(state),
-		],
-		noExtensions: true,
-		noSkills: true,
-		noPromptTemplates: true,
-		noThemes: true,
-		noContextFiles: true,
-	});
-	await resourceLoader.reload();
-	const errors: unknown[] = [];
-	const { session } = await createAgentSession({
-		cwd: workDirectory,
-		agentDir: agentDirectory,
-		modelRuntime,
-		model: faux.getModel(),
-		settingsManager,
-		resourceLoader,
-		sessionManager: SessionManager.inMemory(workDirectory),
-	});
-	state.session = session;
-	// This is what fires `session_start` and what collects extension and boundary errors.
-	await session.bindExtensions({ onError: (error) => errors.push(error) });
-
-	return { errors, faux, session, state };
 }
 
 /** The side-store batches the branch carries, in branch order. */
@@ -192,6 +100,13 @@ function projectedToolResult(session: AgentSession) {
 	return message?.role === "toolResult" ? message : undefined;
 }
 
+/** The round records the branch carries, in branch order. */
+function roundRecords(session: AgentSession): unknown[] {
+	return session.sessionManager
+		.getBranch()
+		.flatMap((entry) => (entry.type === "custom" && entry.customType === TAIKNR_ROUND_RECORD_TYPE ? [entry.data] : []));
+}
+
 /** The id Pi gave the branch's latest tool result. */
 function latestToolResultEntryId(session: AgentSession): string {
 	const entry = session.sessionManager
@@ -210,7 +125,7 @@ function queueToolRun(faux: FauxProviderHandle): void {
 }
 
 test("a settled run stubs its large output, keeps the image and records the item", async () => {
-	const { errors, faux, session } = await sessionHarness();
+	const { errors, faux, session } = await sessionHarness({ workDirectory, agentDirectory });
 	queueToolRun(faux);
 
 	await session.prompt("run it");
@@ -220,7 +135,7 @@ test("a settled run stubs its large output, keeps the image and records the item
 	const batches = sideStoreBatches(session);
 	expect(batches).toHaveLength(1);
 	expect(batches[0]).toHaveLength(1);
-	expect(batches[0][0]).toEqual({
+	expect(batches[0][0]).toMatchObject({
 		id,
 		toolName: "big_out",
 		argsSummary: "{}",
@@ -228,6 +143,16 @@ test("a settled run stubs its large output, keeps the image and records the item
 		stub: STUB.replace("{id}", id),
 		rawText: BIG_TEXT,
 	});
+	// The metrics the figures read, by type and never by value: this suite's faux provider rewrites every
+	// response's usage to characters / 4 at zero cost, so it proves wiring and no figure (its `measured`
+	// flag would move the moment the gate could measure the item). What proves the figures is
+	// `agent-before-settle.test.ts`'s draft case and the use case's, with usage and cost scripted.
+	// The run applies two responses (the tool call, then the answer), so the ordinal it commits at is 2.
+	const stored = asArchivedItem(batches[0][0]) as ArchivedItem;
+	expect(stored.measured).toEqual(expect.any(Boolean));
+	expect(stored.stubSize).toBeGreaterThanOrEqual(0);
+	expect(stored.outputSize).toBeGreaterThanOrEqual(0);
+	expect(stored.stubbedAtTurn).toBe(2);
 	expect(contextEdits(session)).toHaveLength(1);
 	expect(contextEdits(session)[0]).toMatchObject({
 		targetId: id,
@@ -236,8 +161,25 @@ test("a settled run stubs its large output, keeps the image and records the item
 	expect(projectedToolResult(session)?.content).toEqual([{ type: "text", text: STUB.replace("{id}", id) }, IMAGE]);
 });
 
+test("a settled run in a session with no display installed appends exactly one round record", async () => {
+	// The switch is the only way a session has no display: with it on taiknr installs Jefferson's.
+	writeClassifierAgentConfig(agentDirectory, { jeffersonInstruments: false });
+	const { errors, faux, session } = await sessionHarness({ workDirectory, agentDirectory });
+	queueToolRun(faux);
+
+	await session.prompt("run it");
+
+	expect(errors).toEqual([]);
+	// No display is installed, so the record's own append is the only thing the settled run leaves
+	// behind for a later push to read.
+	const records = roundRecords(session);
+	expect(records).toHaveLength(1);
+	expect(isValidRoundRecord(records[0])).toBe(true);
+	expect(records[0]).toMatchObject({ path: { turnOrdinal: 2 } });
+});
+
 test("a /tree onto a branch before the settlement projects the whole original output again", async () => {
-	const { errors, faux, session } = await sessionHarness();
+	const { errors, faux, session } = await sessionHarness({ workDirectory, agentDirectory });
 	queueToolRun(faux);
 
 	await session.prompt("run it");
@@ -256,7 +198,7 @@ test("a /tree onto a branch before the settlement projects the whole original ou
 });
 
 test("the recorded item costs the request after the settlement no context", async () => {
-	const { errors, faux, session } = await sessionHarness();
+	const { errors, faux, session } = await sessionHarness({ workDirectory, agentDirectory });
 	queueToolRun(faux);
 	await session.prompt("run it");
 	let transcript: TranscriptContext | undefined;
@@ -277,7 +219,7 @@ test("the recorded item costs the request after the settlement no context", asyn
 });
 
 test("an aborted run stages but settles nothing, and the next settled run commits the carried item", async () => {
-	const { errors, faux, session } = await sessionHarness({ abortInTool: true });
+	const { errors, faux, session } = await sessionHarness({ workDirectory, agentDirectory }, { abortInTool: true });
 	const settled: AgentSettledEvent[] = [];
 	session.subscribe((event) => {
 		if (event.type === "agent_settled") settled.push(event);
@@ -301,7 +243,7 @@ test("an aborted run stages but settles nothing, and the next settled run commit
 });
 
 test("a /tree after an abort drops the off-branch item instead of failing the boundary", async () => {
-	const { errors, faux, session } = await sessionHarness({ abortInTool: true });
+	const { errors, faux, session } = await sessionHarness({ workDirectory, agentDirectory }, { abortInTool: true });
 	faux.setResponses([fauxAssistantMessage([fauxToolCall("big_out", {}, { id: "call-1" })], { stopReason: "toolUse" })]);
 	await session.prompt("run it");
 	const userEntryId = session.sessionManager
@@ -318,7 +260,10 @@ test("a /tree after an abort drops the off-branch item instead of failing the bo
 });
 
 test("a competitor registered before taiknr redacts the result and taiknr drops its item", async () => {
-	const { errors, faux, session } = await sessionHarness({ beforeTaiknr: [competitorExtension()] });
+	const { errors, faux, session } = await sessionHarness(
+		{ workDirectory, agentDirectory },
+		{ beforeTaiknr: [competitorExtension()] },
+	);
 	queueToolRun(faux);
 
 	await session.prompt("run it");
@@ -331,7 +276,10 @@ test("a competitor registered before taiknr redacts the result and taiknr drops 
 });
 
 test("a competitor registered after taiknr keeps taiknr's record and its own draft", async () => {
-	const { errors, faux, session } = await sessionHarness({ afterTaiknr: [competitorExtension()] });
+	const { errors, faux, session } = await sessionHarness(
+		{ workDirectory, agentDirectory },
+		{ afterTaiknr: [competitorExtension()] },
+	);
 	queueToolRun(faux);
 
 	await session.prompt("run it");
@@ -345,9 +293,10 @@ test("a competitor registered after taiknr keeps taiknr's record and its own dra
 });
 
 test("a compaction keeps the side-store entry it carried before the kept range", async () => {
-	const { errors, faux, session } = await sessionHarness({
-		settings: { compaction: { enabled: false, keepRecentTokens: 0 } },
-	});
+	const { errors, faux, session } = await sessionHarness(
+		{ workDirectory, agentDirectory },
+		{ settings: { compaction: { enabled: false, keepRecentTokens: 0 } } },
+	);
 	queueToolRun(faux);
 	await session.prompt("run it");
 	faux.setResponses([fauxAssistantMessage([fauxText("done 2")], { stopReason: "stop" })]);
@@ -375,7 +324,7 @@ test("a compaction keeps the side-store entry it carried before the kept range",
 test("a trusted project file that turns taiknr off leaves the output raw", async () => {
 	mkdirSync(join(workDirectory, CONFIG_DIR_NAME), { recursive: true });
 	writeFileSync(join(workDirectory, CONFIG_DIR_NAME, CONFIG_FILE_NAME), '{"enabled":false}');
-	const { errors, faux, session } = await sessionHarness({ projectTrusted: true });
+	const { errors, faux, session } = await sessionHarness({ workDirectory, agentDirectory }, { projectTrusted: true });
 	queueToolRun(faux);
 
 	await session.prompt("run it");
@@ -390,7 +339,7 @@ test("a trusted project file that turns taiknr off leaves the output raw", async
 test("a trusted project file that leaves taiknr on stubs the output", async () => {
 	mkdirSync(join(workDirectory, CONFIG_DIR_NAME), { recursive: true });
 	writeFileSync(join(workDirectory, CONFIG_DIR_NAME, CONFIG_FILE_NAME), '{"enabled":true}');
-	const { errors, faux, session } = await sessionHarness({ projectTrusted: true });
+	const { errors, faux, session } = await sessionHarness({ workDirectory, agentDirectory }, { projectTrusted: true });
 	queueToolRun(faux);
 
 	await session.prompt("run it");
@@ -469,7 +418,10 @@ function queueNoopRun(faux: FauxProviderHandle): void {
 /** A session whose archive holds one stubbed item, with a probe on each side of taiknr. */
 async function recallSession(): Promise<{ probe: RecallProbe; harness: Harness }> {
 	const probe: RecallProbe = { before: [], after: [] };
-	const harness = await sessionHarness({ beforeTaiknr: [beforeProbe(probe)], afterTaiknr: [afterProbe(probe)] });
+	const harness = await sessionHarness(
+		{ workDirectory, agentDirectory },
+		{ beforeTaiknr: [beforeProbe(probe)], afterTaiknr: [afterProbe(probe)] },
+	);
 	// The tool set starts narrow, so the `noop` the turn calls can join it mid-conversation.
 	probe.api?.setActiveTools(["big_out"]);
 	queueToolRun(harness.faux);
@@ -523,7 +475,7 @@ test("a recall request writes nothing, and one turn under one key makes one clas
 test("a classifier that never answers fails open, and stubbing carries on", async () => {
 	writeClassifierAgentConfig(agentDirectory, { classifierTimeoutMs: 50 });
 	guard.answer("hang");
-	const { errors, faux, session } = await sessionHarness();
+	const { errors, faux, session } = await sessionHarness({ workDirectory, agentDirectory });
 	queueToolRun(faux);
 	await session.prompt("run it");
 	let transcript: TranscriptContext | undefined;
@@ -548,7 +500,7 @@ test("a classifier that never answers fails open, and stubbing carries on", asyn
 	expect(sideStoreBatches(session)).toHaveLength(2);
 });
 
-/** One field report as it crossed the Jefferson bus. */
+/** One field report as it crossed the Jefferson bus, by the field name the registration declares. */
 type BusUpdate = { extension: string; field: string; value: unknown };
 
 /** What crossed the Jefferson bus, in the order it arrived. */
@@ -558,7 +510,7 @@ type BusRecord = { registrations: unknown[]; updates: BusUpdate[]; order: string
 function busListener(state: BusRecord): InlineExtension {
 	return (pi) => {
 		// Subscribed in the factory body: an afterTaiknr extension's session_start runs after taiknr's,
-		// so a subscription made there would miss the registration and the opening updates.
+		// so a subscription made there would miss the registration and the opening values.
 		pi.events.on("jefferson:registration", (data) => {
 			state.registrations.push(data);
 			state.order.push("registration");
@@ -573,6 +525,16 @@ function busListener(state: BusRecord): InlineExtension {
 /** The last value posted for one field, or `undefined` when nothing ever was. */
 function lastField(state: BusRecord, field: string): unknown {
 	return state.updates.filter((update) => update.field === field).at(-1)?.value;
+}
+
+/** The archive's item count as the figures post it: the measured and the estimated census summed. */
+function postedItems(state: BusRecord): number {
+	return Number(lastField(state, "sizesMeasured") ?? 0) + Number(lastField(state, "sizesEstimated") ?? 0);
+}
+
+/** The values one field was posted at, in the order they crossed the bus. */
+function postedValues(state: BusRecord, field: string): unknown[] {
+	return state.updates.filter((update) => update.field === field).map(({ value }) => value);
 }
 
 /** An extension that proposes a boundary entry pi cannot apply, so pi discards the whole boundary. */
@@ -594,11 +556,14 @@ function busSession(
 	const bus: BusRecord = { registrations: [], updates: [], order: [] };
 	return {
 		bus,
-		session: sessionHarness({ ...options, afterTaiknr: [...(options.afterTaiknr ?? []), busListener(bus)] }),
+		session: sessionHarness(
+			{ workDirectory, agentDirectory },
+			{ ...options, afterTaiknr: [...(options.afterTaiknr ?? []), busListener(bus)] },
+		),
 	};
 }
 
-/** One settled tool run and one more prompt: the two prompts 14.1(b)'s compaction case needs. */
+/** One settled tool run and one more prompt: the two prompts the compaction case needs. */
 async function runTwoPrompts(harness: Harness): Promise<void> {
 	queueToolRun(harness.faux);
 	await harness.session.prompt("run it");
@@ -616,13 +581,44 @@ test("a tree jump re-posts the archive's item count after the branch drops the i
 	expect(errors).toEqual([]);
 	expect(bus.order[0]).toBe("registration");
 	expect(bus.registrations).toHaveLength(1);
-	expect(lastField(bus, "archiveItems")).toBe(1);
-	expect(Number(lastField(bus, "archiveWithheld"))).toBeGreaterThan(0);
+	expect(postedItems(bus)).toBe(1);
 
 	await agent.navigateTree(latestToolResultEntryId(agent), { summarize: false });
 
 	expect(errors).toEqual([]);
-	expect(lastField(bus, "archiveItems")).toBe(0);
+	expect(postedItems(bus)).toBe(0);
+});
+
+test("the pending-archive figure holds from the first staged output until a response carries the stub", async () => {
+	const { bus, session } = busSession();
+	const { errors, faux, session: agent } = await session;
+	queueToolRun(faux);
+
+	await agent.prompt("run it");
+
+	expect(errors).toEqual([]);
+	const [batch] = sideStoreBatches(agent);
+	const output = batch?.[0];
+	const stored = output === undefined ? undefined : asArchivedItem(output);
+	if (stored === undefined) throw new Error("expected the settled run's item in the side store");
+	const held = stored.outputSize - stored.stubSize;
+	expect(held).toBeGreaterThan(0);
+	// Posted while the tool result was pending, and still posted once the settlement committed it: the
+	// context figure carries the full output until the next round's first response arrives.
+	expect(postedValues(bus, "pendingArchive").filter((value) => value === held).length).toBeGreaterThan(1);
+	expect(lastField(bus, "pendingArchive")).toBe(held);
+
+	const before = bus.updates.length;
+	faux.setResponses([fauxAssistantMessage([fauxText("done 2")], { stopReason: "stop" })]);
+	await agent.prompt("one more");
+
+	const after = bus.updates
+		.slice(before)
+		.filter((update) => update.field === "pendingArchive")
+		.map(({ value }) => value);
+	// The push before the response still carries the full output, and the one after it carries the stub.
+	expect(after[0]).toBe(held);
+	expect(after.at(-1)).toBe(0);
 });
 
 test("a compaction after a discarded boundary re-posts the archive as the branch now carries it", async () => {
@@ -634,13 +630,13 @@ test("a compaction after a discarded boundary re-posts the archive as the branch
 
 	await runTwoPrompts(harness);
 
-	// The discarded boundary is the evidence: one report per settled run, and none from the compaction.
+	// The discarded boundary is the evidence: the store gained the item, and the branch never did.
 	expect(harness.errors).toHaveLength(2);
 	for (const entry of harness.errors as { event: string; error: string }[]) {
 		expect(entry.event).toBe("agent_before_settle");
 		expect(entry.error.startsWith("Invalid boundary entries")).toBe(true);
 	}
-	expect(lastField(bus, "archiveItems")).toBe(1);
+	expect(postedItems(bus)).toBe(1);
 
 	harness.faux.setResponses([
 		fauxAssistantMessage([fauxText("history summary")], { stopReason: "stop" }),
@@ -649,16 +645,16 @@ test("a compaction after a discarded boundary re-posts the archive as the branch
 	await harness.session.compact();
 
 	expect(harness.errors).toHaveLength(2);
-	expect(lastField(bus, "archiveItems")).toBe(0);
+	expect(postedItems(bus)).toBe(0);
 });
 
-test("a recall turn publishes its block above zero, more than once", async () => {
+test("a recall turn re-posts the decision indicator, running with its ids and then idle", async () => {
 	const bus: BusRecord = { registrations: [], updates: [], order: [] };
 	const probe: RecallProbe = { before: [], after: [] };
-	const { errors, faux, session } = await sessionHarness({
-		beforeTaiknr: [beforeProbe(probe)],
-		afterTaiknr: [afterProbe(probe), busListener(bus)],
-	});
+	const { errors, faux, session } = await sessionHarness(
+		{ workDirectory, agentDirectory },
+		{ beforeTaiknr: [beforeProbe(probe)], afterTaiknr: [afterProbe(probe), busListener(bus)] },
+	);
 	probe.api?.setActiveTools(["big_out"]);
 	queueToolRun(faux);
 	await session.prompt("run it");
@@ -669,20 +665,24 @@ test("a recall turn publishes its block above zero, more than once", async () =>
 
 	await session.prompt("what did you see?");
 
-	const recalled = bus.updates.slice(posted).filter(({ field }) => field === "recalled");
+	const turn = bus.updates.slice(posted);
+	const running = turn.findIndex(({ field, value }) => field === "recallRunning" && value === true);
 	expect(errors).toEqual([]);
-	expect(recalled.length).toBeGreaterThanOrEqual(2);
-	for (const update of recalled) expect(Number(update.value)).toBeGreaterThan(0);
+	expect(running).toBeGreaterThanOrEqual(0);
+	// The ids follow their own flag within one push, and the turn ends with the scoring not running.
+	const ids = turn.slice(running).find(({ field }) => field === "recallIds");
+	expect(Number(ids?.value)).toBeGreaterThan(0);
+	expect(turn.filter(({ field }) => field === "recallRunning").at(-1)?.value).toBe(false);
 });
 
 test("with the instruments switch off nothing crosses the bus, and recall still runs", async () => {
 	writeClassifierAgentConfig(agentDirectory, { jeffersonInstruments: false });
 	const bus: BusRecord = { registrations: [], updates: [], order: [] };
 	const probe: RecallProbe = { before: [], after: [] };
-	const { errors, faux, session } = await sessionHarness({
-		beforeTaiknr: [beforeProbe(probe)],
-		afterTaiknr: [afterProbe(probe), busListener(bus)],
-	});
+	const { errors, faux, session } = await sessionHarness(
+		{ workDirectory, agentDirectory },
+		{ beforeTaiknr: [beforeProbe(probe)], afterTaiknr: [afterProbe(probe), busListener(bus)] },
+	);
 	probe.api?.setActiveTools(["big_out"]);
 	queueToolRun(faux);
 	await session.prompt("run it");
@@ -699,14 +699,14 @@ test("with the instruments switch off nothing crosses the bus, and recall still 
 	expect(bus.updates).toEqual([]);
 });
 
-test("the same flow with the switch on publishes the registration and a block", async () => {
+test("the same flow with the switch on publishes the registration and the recall ids", async () => {
 	writeClassifierAgentConfig(agentDirectory, { jeffersonInstruments: true });
 	const bus: BusRecord = { registrations: [], updates: [], order: [] };
 	const probe: RecallProbe = { before: [], after: [] };
-	const { errors, faux, session } = await sessionHarness({
-		beforeTaiknr: [beforeProbe(probe)],
-		afterTaiknr: [afterProbe(probe), busListener(bus)],
-	});
+	const { errors, faux, session } = await sessionHarness(
+		{ workDirectory, agentDirectory },
+		{ beforeTaiknr: [beforeProbe(probe)], afterTaiknr: [afterProbe(probe), busListener(bus)] },
+	);
 	probe.api?.setActiveTools(["big_out"]);
 	queueToolRun(faux);
 	await session.prompt("run it");
@@ -720,5 +720,5 @@ test("the same flow with the switch on publishes the registration and a block", 
 	expect(errors).toEqual([]);
 	expect(guard.requests.length).toBeGreaterThan(calls);
 	expect(bus.registrations).toHaveLength(1);
-	expect(bus.updates.some(({ field, value }) => field === "recalled" && Number(value) > 0)).toBe(true);
+	expect(postedValues(bus, "recallIds").some((value) => Number(value) > 0)).toBe(true);
 });
