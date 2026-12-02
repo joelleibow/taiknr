@@ -29,7 +29,7 @@ Every setting, and what each one changes, is in [Advanced configuration](docs/co
   <img alt="Two rows of blocks. Without taiknr, each request carries your messages and every tool output in full. With taiknr, each settled output is a thin one-line stub, so the front of the request stays byte-identical and cacheable, and the one output your new message needs comes back at the tail for that turn only." src="docs/images/request-shape-light.svg" width="720">
 </picture>
 
-An agent's prompt is monotonic. Every file it read, every test run, every four-hundred-line grep goes in, and nothing comes out until pi compacts the conversation. The model read that output once. You pay for it on every request after.
+An agent's prompt is monotonic. Every file it read, every test run, every four-hundred-line grep goes in. Nothing comes out until pi compacts the conversation. The model read that output once. You pay for it on every request after.
 
 taiknr does two things about that.
 
@@ -37,7 +37,7 @@ taiknr does two things about that.
 
 **Needed outputs come back.** When you send a message, a small, cheap model reads the stubs and picks the outputs your message needs. Those go back in full, at the end of your message, for that turn only.
 
-Why the end, and why only one turn? The cache. Providers cache the front of a prompt and charge a fraction to read it again, as long as the front hasn't changed. So taiknr never touches a stub once it's settled, and recall only ever goes at the very end, after everything the cache already holds. The front stays byte-identical. The cache keeps hitting.
+Why the end, and why only one turn? The cache. Providers cache the front of a prompt, and reading it again costs a fraction, as long as the front hasn't changed. So taiknr never touches a settled stub, and recall only goes at the very end, after everything the cache holds. The front stays byte-identical. The cache keeps hitting.
 
 The whole design, with apologies to Tim Peters:
 
@@ -49,13 +49,13 @@ The whole design, with apologies to Tim Peters:
 
 ## Does it pay
 
-Over two days of my ordinary work, six conversations and 252 subagent runs, taiknr saved $182 on work that would have cost $784. That's 23%. The stubs earned $261, cache rewrites and recall gave back $79, and the model that decides what to recall cost 73 cents for the whole two days.
+Over two days of my ordinary work, taiknr saved $182 on work that would have cost $784. That's 23%, across six conversations and 252 subagent runs. The stubs earned $261. Cache rewrites and recall gave back $79. The model that decides what to recall cost 73 cents for the whole two days.
 
 [Two days with taiknr](docs/case-studies/two-days-with-taiknr.md) has the charts, the rounds that lost money, and what the numbers can and can't tell you.
 
 ## Is it new
 
-Half of it isn't. Stubbing old tool output is a common idea: pi-condense, context-fold and Hermes Agent each do a version of it, and they mostly leave recovery to the model, as a tool it has to decide to call. taiknr decides for it, every message, and puts the answer at the tail. I went looking for that half and didn't find it shipped anywhere. That's a search result, not a proof.
+Half of it isn't. Stubbing old tool output is common: pi-condense, context-fold and Hermes Agent each do a version of it. Most leave recovery to the model, as a tool it has to decide to call. taiknr makes that call itself, on every message, and puts the answer at the tail. I went looking for that half and didn't find it shipped anywhere. That's a search result, not a proof.
 
 ## About the name
 

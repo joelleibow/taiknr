@@ -6,15 +6,15 @@ On Sunday, November 29 at 6:38 PM, I merged the version of taiknr that keeps rec
 |---:|---:|---:|
 | $601.75 | $783.81 | **$182.06, or 23%** |
 
-That covers six conversations and 252 subagent runs: 550 rounds and 12,933 requests to a model, ending Tuesday, December 1 at 8:37 PM Pacific.
+That's six conversations and 252 subagent runs, or 550 rounds and 12,933 requests to a model. The window closed Tuesday, December 1 at 8:37 PM Pacific.
 
 ## Five words first
 
-- A **request** is one call to the model. An agent makes a lot of them, because every tool it runs means another request to read the result.
+- A **request** is one call to the model. An agent makes a lot of them: every tool it runs means another request to read the result.
 - A **round** is one run, from your message to the agent's last answer. taiknr writes one record per round.
 - A **subagent** is a separate agent the main one hands a task to. Each subagent run has its own session file and its own records.
 - **Held back** means tokens a stub kept out of a request.
-- **Would have paid** is taiknr's own figure for the same requests without stubs or recall. Nobody ran the work twice. [How the numbers are made](#how-the-numbers-are-made) says what that means for trusting it.
+- **Would have paid** is taiknr's own figure for the same requests without stubs or recall. Every savings percentage here is a share of it. Nobody ran the work twice, and [how the numbers are made](#how-the-numbers-are-made) says what that means for trusting it.
 
 ## Where the money came from
 
@@ -23,12 +23,12 @@ That covers six conversations and 252 subagent runs: 550 rounds and 12,933 reque
   <img alt="Waterfall chart. Stubs saved $261.31. Cache rewrites cost $13.09, recalled outputs cost $65.44 and taiknr's classifier calls cost $0.73, leaving $182.06 saved." src="../images/where-the-saving-came-from-light.svg" width="720">
 </picture>
 
-The stubs did the earning: $261.31. That's each request priced again with its held-back tokens put back in, at the rate that request actually paid.
+The stubs did the earning: $261.31. That's every request priced again with its held-back tokens put back, at the rate it actually paid.
 
 Three things gave some of it back:
 
-- **Cache rewrites, $13.09.** Stubbing changes the conversation, and the provider has to cache the changed part again, once.
-- **Recall, $65.44.** The outputs recall brings back are real tokens, and the request pays for them, sometimes at the full input price.
+- **Cache rewrites, $13.09.** Stubbing changes the conversation, so the provider caches the changed part again, once.
+- **Recall, $65.44.** Recalled outputs are real tokens. The request pays for them, sometimes at the full input price.
 - **taiknr's own classifier calls, $0.73.** That's the whole bill for deciding what to bring back, across all 550 rounds.
 
 What's left is $182.06.
@@ -49,13 +49,13 @@ The two lines start together and pull apart whenever I'm working. Overnight both
   <img alt="Six stacked bars. Client project A paid $40.40 and saved $17.77 (31%). pi-jefferson's first session paid $27.53 and saved $12.11 (31%). Client project B paid $17.76 and saved $8.73 (33%). pi-jefferson's second session paid $10.19 and saved $4.88 (32%). taiknr paid $8.90 and saved $4.07 (31%). Client project C paid $0.57 and saved $0.76 (57%)." src="../images/each-conversation-light.svg" width="720">
 </picture>
 
-All six conversations came out ahead. Five of them saved between 30% and 33%, which is more agreement than I expected from work this different: two client codebases, two sessions on pi-jefferson and one on taiknr itself. The sixth saved 57% of $1.33. I won't be putting that one on a slide.
+All six conversations came out ahead. Five of them saved between 30% and 33%. That's more agreement than I expected from work this different: two client codebases, two sessions on pi-jefferson and one on taiknr itself. The sixth saved 57% of $1.33. I won't be putting that one on a slide.
 
 Together the six paid $105.35 and saved $48.32, or 31%.
 
 Client projects A, B and C are paid work, so their names stay out of a public repository.
 
-| Conversation | Rounds | Requests | Paid | Saved | Saved share |
+| Conversation | Rounds | Requests | Paid | Saved | Share saved |
 |---|---:|---:|---:|---:|---:|
 | Client project A | 93 | 422 | $40.40 | $17.77 | 31% |
 | pi-jefferson, first session | 73 | 372 | $27.53 | $12.11 | 31% |
@@ -68,9 +68,9 @@ Two of these conversations started before that merge. Only their rounds after Su
 
 ## Subagents: two runs did most of the work
 
-252 subagent runs wrote records, and 244 of them held back nothing at all. Those 244 are exactly the runs that finished in a single round, which is how stubbing works: a stub saves money on the requests after its run settles, and a subagent that answers in one run never sends another.
+252 subagent runs wrote records. 244 of them held back nothing at all, and those 244 are exactly the runs that finished in a single round. That's how stubbing works. A stub only saves money on requests after its run settles, and a subagent that answers in one run never sends another.
 
-The other eight saved $133.74 on $496.40 paid, or 21%. Two long runs carried 94% of that: one on client project A (726 requests, $72.19 saved) and one on client project B (548 requests, $53.75 saved).
+The other eight paid $496.40 and saved $133.74, or 21%. Two long runs carried 94% of that: one on client project A (726 requests, $72.19 saved) and one on client project B (548 requests, $53.75 saved).
 
 Subagents saved a smaller share than conversations did, 21% against 31%, and recall is the difference. In subagent runs, recall gave back about a third of what the stubs saved. In conversations it gave back about a twentieth.
 
@@ -87,9 +87,9 @@ They also get paid back. In 28 of the 30, later rounds in the same conversation 
   <img alt="Columns by round length. Rounds of 1 to 2 requests: 9 of 74 lost money (12%). 3 to 4: 7 of 66 (11%). 5 to 9: 11 of 69 (16%). 10 to 29: 3 of 51 (6%). 30 or more: 0 of 32." src="../images/short-rounds-light.svg" width="720">
 </picture>
 
-Short rounds lose more often, and not one of the 32 rounds with 30 or more requests lost money. Early rounds lose more often too: 11 of the 68 that came before a session's 100th request lost money, about 1 in 6, against 19 of the 224 after it, about 1 in 12.
+Short rounds lose more often. Not one of the 32 rounds with 30 or more requests lost money. Early rounds lose more often too. Before a session's 100th request, about 1 round in 6 lost money (11 of 68). After it, about 1 in 12 did (19 of 224).
 
-That fits the one live measurement I have of a single stubbing pass. On November 15, re-caching after one settlement cost $0.10, and the smaller requests after it earned that back within about four and a half requests. A round that ends before then books the cost, and the rounds after it collect.
+That fits the one stubbing pass I've measured live. On November 15, re-caching after one settlement cost $0.10. The smaller requests after it earned that back in about four and a half requests. A round that ends sooner books the cost, and the rounds after it collect.
 
 ## Where the tokens went
 
@@ -99,18 +99,18 @@ For a sense of one request: in that November 15 check, one stubbing pass took th
 
 ## How the numbers are made
 
-**"Would have paid" is a counterfactual.** For each request, taiknr takes the tokens its stubs held back, prices them at the rate that request paid, scales that to the cost pi recorded, and credits the cache refreshes a pi without taiknr would have paid. It's taiknr's own accounting, built from pi's own numbers. It is not a second run of the same work without taiknr, and nobody did one.
+**"Would have paid" is a counterfactual.** For each request, taiknr prices the tokens its stubs held back at the rate that request paid, and scales that to the cost pi recorded. Then it credits the cache refreshes a pi without taiknr would have paid. It's taiknr's own accounting, built from pi's own numbers. Nobody ran the same work a second time without taiknr.
 
-**It errs in known directions.** It runs conservative in three places and high in one, and a conversation without taiknr would have compacted at some point, which isn't modeled. [What each figure means](../how-it-works.md#what-each-figure-means) lists each one.
+**It errs in known directions.** It runs conservative in three places and high in one. It also ignores that a conversation without taiknr would have compacted at some point. [What each figure means](../how-it-works.md#what-each-figure-means) lists each one.
 
-**Recall's benefit isn't in dollars.** In this set recall only shows up as a cost, because what it buys is the model getting the raw output back when it needs it. That's measured as accuracy, not money: about three in four of the outputs recall brings back bear on the message, and about six in seven for the message a turn starts from. The [measured table](../how-it-works.md#what-the-default-does-measured) has the details.
+**Recall's benefit isn't in dollars.** Here recall only shows up as a cost. What it buys is the model getting the raw output back when it needs it, and that's measured as accuracy, not money. About three in four of the outputs recall brings back bear on the message. For the message a turn starts from, it's about six in seven. The [measured table](../how-it-works.md#what-the-default-does-measured) has the details.
 
 **This is one person's two days.**
 
 - It's my ordinary work: client code, pi-jefferson and taiknr.
 - Claude Opus 5.5 took $532 of the $601. DeepSeek Flash handled about half the requests (6,166) for $9.24.
-- It includes every pi session with a working directory under `~/Projects` that was active after the records began. 67 sessions elsewhere (git worktrees, my notes, my dotfiles) are left out. Counting them would add $10.10.
-- 168 rounds from before Sunday, 6:38 PM came from a working copy rather than the pushed version, so they're left out.
+- It counts every pi session working under `~/Projects` that was active after the merge. 67 sessions elsewhere (git worktrees, my notes, my dotfiles) are left out. Counting them would add $10.10.
+- 168 rounds from before Sunday at 6:38 PM came from a working copy, not the pushed version, so they're left out.
 - A forked session copies its parent's records. Each record is counted once.
 - Only the numbers were read. No message text.
 
