@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 320" width="720" height="320" role="img" aria-labelledby="t d" font-family="Space Grotesk, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+<title id="t">Short rounds lose money more often</title>
+<desc id="d">Columns by round length. Rounds of 1 to 2 requests: 9 of 74 lost money (12%). 3 to 4: 7 of 66 (11%). 5 to 9: 11 of 69 (16%). 10 to 29: 3 of 51 (6%). 30 or more: 0 of 32.</desc>
+<text x="0.0" y="18.0" fill="#EDF1EE" font-size="16" font-weight="600" text-anchor="start">Short rounds lose money more often</text>
+<text x="0.0" y="38.0" fill="#8A948D" font-size="13" font-weight="400" text-anchor="start">Share of rounds that cost more than they saved, by requests in the round</text>
+<line x1="56" y1="248.0" x2="690" y2="248.0" stroke="#2F3732" stroke-width="1"/>
+<text x="48.0" y="252.0" fill="#8A948D" font-size="12" font-weight="400" text-anchor="end">0%</text>
+<line x1="56" y1="203.5" x2="690" y2="203.5" stroke="#2F3732" stroke-width="1"/>
+<text x="48.0" y="207.5" fill="#8A948D" font-size="12" font-weight="400" text-anchor="end">5%</text>
+<line x1="56" y1="159.0" x2="690" y2="159.0" stroke="#2F3732" stroke-width="1"/>
+<text x="48.0" y="163.0" fill="#8A948D" font-size="12" font-weight="400" text-anchor="end">10%</text>
+<line x1="56" y1="114.5" x2="690" y2="114.5" stroke="#2F3732" stroke-width="1"/>
+<text x="48.0" y="118.5" fill="#8A948D" font-size="12" font-weight="400" text-anchor="end">15%</text>
+<line x1="56" y1="70.0" x2="690" y2="70.0" stroke="#2F3732" stroke-width="1"/>
+<text x="48.0" y="74.0" fill="#8A948D" font-size="12" font-weight="400" text-anchor="end">20%</text>
+<path d="M107.4,248 V143.8 Q107.4,139.8 111.4,139.8 H127.4 Q131.4,139.8 131.4,143.8 V248 Z" fill="#A65656"/>
+<text x="119.4" y="131.8" fill="#EDF1EE" font-size="13" font-weight="600" text-anchor="middle">12%</text>
+<text x="119.4" y="268.0" fill="#A9B2AC" font-size="13" font-weight="400" text-anchor="middle">1–2 requests</text>
+<text x="119.4" y="286.0" fill="#8A948D" font-size="12" font-weight="400" text-anchor="middle">9 of 74 rounds</text>
+<path d="M234.2,248 V157.6 Q234.2,153.6 238.2,153.6 H254.2 Q258.2,153.6 258.2,157.6 V248 Z" fill="#A65656"/>
+<text x="246.2" y="145.6" fill="#EDF1EE" font-size="13" font-weight="600" text-anchor="middle">11%</text>
+<text x="246.2" y="268.0" fill="#A9B2AC" font-size="13" font-weight="400" text-anchor="middle">3–4 requests</text>
+<text x="246.2" y="286.0" fill="#8A948D" font-size="12" font-weight="400" text-anchor="middle">7 of 66 rounds</text>
+<path d="M361.0,248 V110.1 Q361.0,106.1 365.0,106.1 H381.0 Q385.0,106.1 385.0,110.1 V248 Z" fill="#A65656"/>
+<text x="373.0" y="98.1" fill="#EDF1EE" font-size="13" font-weight="600" text-anchor="middle">16%</text>
+<text x="373.0" y="268.0" fill="#A9B2AC" font-size="13" font-weight="400" text-anchor="middle">5–9 requests</text>
+<text x="373.0" y="286.0" fill="#8A948D" font-size="12" font-weight="400" text-anchor="middle">11 of 69 rounds</text>
+<path d="M487.8,248 V199.6 Q487.8,195.6 491.8,195.6 H507.8 Q511.8,195.6 511.8,199.6 V248 Z" fill="#A65656"/>
+<text x="499.8" y="187.6" fill="#EDF1EE" font-size="13" font-weight="600" text-anchor="middle">6%</text>
+<text x="499.8" y="268.0" fill="#A9B2AC" font-size="13" font-weight="400" text-anchor="middle">10–29 requests</text>
+<text x="499.8" y="286.0" fill="#8A948D" font-size="12" font-weight="400" text-anchor="middle">3 of 51 rounds</text>
+<text x="626.6" y="240.0" fill="#EDF1EE" font-size="13" font-weight="600" text-anchor="middle">0%</text>
+<text x="626.6" y="268.0" fill="#A9B2AC" font-size="13" font-weight="400" text-anchor="middle">30 or more requests</text>
+<text x="626.6" y="286.0" fill="#8A948D" font-size="12" font-weight="400" text-anchor="middle">0 of 32 rounds</text>
+<line x1="56" y1="248" x2="690" y2="248" stroke="#4C564F" stroke-width="1"/>
+</svg>
