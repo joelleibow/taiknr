@@ -133,7 +133,7 @@ If the summarizer can't be used, taiknr shows one warning for the session, namin
 
 taiknr keeps nineteen figures current and renders none of them. Each one is a variable named `$taiknr.<name>`, so it goes in any pi-jefferson instrument's format: `"format": "$taiknr.tokensHeldBack tok held back"`, or `$bar(taiknr.contextPercent)` to draw one as a bar. taiknr declares no instrument of its own. Which instrument carries a figure, where its row sits, its label and its colour are all yours to set in `~/.pi/agent/pi-jefferson.json`.
 
-This needs pi 1.5.2 or later, and pi-jefferson 0.17.0 or later, the first release with shared variables and custom instruments. That release was unreleased when this was written. Until it lands, this repository's development dependency is pinned to commit `8b8903f`, whose package reports itself as 0.1.1. Without pi-jefferson, the posts reach no listener: no row appears, nothing throws, and nothing else changes. With an older pi-jefferson, the registration is refused with one warning, and the footer shows nothing from taiknr.
+This needs pi 1.5.2 or later, and pi-jefferson 0.17.0 or later, the first release with shared variables and custom instruments. Without pi-jefferson, the posts reach no listener: no row appears, nothing throws, and nothing else changes. With an older pi-jefferson, the registration is refused with one warning, and the footer shows nothing from taiknr.
 
 Publishing is on by default. `jeffersonInstruments` stops the sending and leaves stubbing, settlement, hydration, recall and the records exactly as they are.
 
