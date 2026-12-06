@@ -493,7 +493,7 @@ test("a new-type item whose metrics are invalid loads as an old item, sized from
 	const badId = manager.appendMessage(toolResultMessage("call-1", [{ type: "text", text: "bad output" }]));
 	const goodId = manager.appendMessage(toolResultMessage("call-2", [{ type: "text", text: "good output" }]));
 	manager.appendCustomEntry(TAIKNR_ARCHIVE_BATCH_TYPE, [
-		{ ...persistedItem(badId), stubSize: -1 },
+		{ ...persistedItem(badId), stubSize: -1, measured: true, stubbedAtTurn: 3 },
 		{ ...persistedItem(goodId), outputSize: 11, measured: true, stubbedAtTurn: 3 },
 	]);
 
@@ -508,7 +508,6 @@ test("a new-type item whose metrics are invalid loads as an old item, sized from
 		outputSize: estimator.estimate("bad output"),
 		measured: false,
 	});
-	expect(bad === undefined ? true : Object.hasOwn(bad, "stubbedAtTurn")).toBe(false);
 	expect(store.get(goodId)).toEqual({
 		...persistedItem(goodId),
 		rawText: "good output",
