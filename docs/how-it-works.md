@@ -36,7 +36,7 @@ A stub hides an output from the model, and nothing else. It isn't redaction, and
 
 ### What stubbing costs
 
-Each new stubbed output writes its raw text once, in pi's tool-result entry, and its `taiknr-archive-batch` record adds only the item's stub and metrics metadata (ADR 0015). Legacy `taiknr-side-store` entries from older builds still sit on disk twice and are never rewritten, so historical files keep those bytes while new settlements do not. Each compaction prunes the archive: an item leaves once its output falls before the previous compaction's kept boundary (ADR 0013). Between compactions the archive grows with the branch, with no other ceiling.
+Each new stubbed output writes its raw text once, in pi's tool-result entry, and its `taiknr-archive-batch` record adds only the item's stub and metrics metadata (ADR 0015). Outputs archived by older builds' `taiknr-side-store` entries still sit on disk twice, and those entries are never rewritten, so historical files keep those bytes while new settlements do not. Each compaction prunes the archive: an item leaves once its output falls before the previous compaction's kept boundary (ADR 0013). Between compactions the archive grows with the branch, with no other ceiling.
 
 ## Recall
 
