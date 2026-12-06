@@ -2,7 +2,7 @@ import type { ContextEditEntry, ExtensionContext, SessionEntry } from "@earendil
 import { calculateContextTokens } from "@earendil-works/pi-coding-agent";
 import type { PathEntry } from "../../domain/path-entry.js";
 import type { PiTotal, SessionReader } from "../../use-cases/ports.js";
-import { readArchiveBatchesFromBranch } from "./pi-archive-adapter.js";
+import { isTextBlock, readArchiveBatchesFromBranch } from "./pi-archive-adapter.js";
 import { extractLatestUserPrompt, newestAssistantEntryId } from "./pi-context-adapter.js";
 import { toDomainUsage } from "./pi-usage.js";
 
@@ -38,7 +38,7 @@ function toPathEntry(entry: SessionEntry, omitted: boolean): PathEntry {
 			return {
 				kind: "toolResult",
 				...messageFields(entry, omitted),
-				hasNonTextBlock: message.content.some((block) => block.type !== "text"),
+				hasNonTextBlock: Array.isArray(message.content) && message.content.some((block) => !isTextBlock(block)),
 			};
 		}
 		return { kind: "otherMessage", ...messageFields(entry, omitted) };

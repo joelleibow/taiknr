@@ -6,7 +6,7 @@ import { createSessionConfig } from "../../../src/config/session-config.js";
 import { DEFAULT_TAIKNR_CONFIG } from "../../../src/config/taiknr-config.js";
 import type { ArchivedItem } from "../../../src/domain/archived-output.js";
 import { stagePending } from "../../../src/domain/conversation-state.js";
-import { InMemoryArchiveStore, TAIKNR_SIDE_STORE_TYPE } from "../../../src/infra/adapters/pi-archive-adapter.js";
+import { InMemoryArchiveStore, TAIKNR_ARCHIVE_BATCH_TYPE } from "../../../src/infra/adapters/pi-archive-adapter.js";
 import { registerAgentBeforeSettleHandler } from "../../../src/infra/pi-event-handlers/agent-before-settle.js";
 import { createContextStub, createFakePi } from "../../support/fake-pi.js";
 
@@ -27,9 +27,10 @@ function item(id: string, stub = `[archived ${id}]`): ArchivedItem {
 	};
 }
 
-/** The item the commit writes: the staged item stamped with the turn it committed at. */
-function stamped(id: string): ArchivedItem {
-	return { ...item(id), stubbedAtTurn: 0 };
+/** The item the commit writes: the staged item stamped with the turn it committed at, without its text. */
+function stamped(id: string): Omit<ArchivedItem, "rawText"> {
+	const { rawText: _text, ...rest } = { ...item(id), stubbedAtTurn: 0 };
+	return rest;
 }
 
 /** A tool result carrying 600 characters of text. */
@@ -99,7 +100,7 @@ test("eligible items settle as side-store first, then their replacements, after 
 			other,
 			{
 				type: "custom",
-				customType: TAIKNR_SIDE_STORE_TYPE,
+				customType: TAIKNR_ARCHIVE_BATCH_TYPE,
 				data: [stamped(firstId), stamped(secondId)],
 			},
 			{
@@ -208,7 +209,9 @@ test("two items staged across two turns both commit at one settlement", () => {
 
 	const result = test_.settle();
 
-	const record = (result as { entries: SessionBoundaryDraft[] }).entries[0] as { data: ArchivedItem[] };
+	const record = (result as { entries: SessionBoundaryDraft[] }).entries[0] as {
+		data: Omit<ArchivedItem, "rawText">[];
+	};
 	expect(record.data.map(({ id }) => id)).toEqual([firstId, secondId]);
 	expect(test_.store.getAll().map(({ id }) => id)).toEqual([firstId, secondId]);
 });

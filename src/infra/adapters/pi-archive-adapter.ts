@@ -8,7 +8,11 @@ import type {
 import type { ArchivedItem, ArchivedToolOutput, ToolOutputCandidate } from "../../domain/archived-output.js";
 import type { ArchiveStore } from "../../use-cases/ports.js";
 
+/** Read for good and never written: an entry this build only ever reads (ADR 0015). */
 export const TAIKNR_SIDE_STORE_TYPE = "taiknr-side-store";
+
+/** One settlement's committed items, with the id standing in for the text (ADR 0015). */
+export const TAIKNR_ARCHIVE_BATCH_TYPE = "taiknr-archive-batch";
 
 export class InMemoryArchiveStore implements ArchiveStore {
 	private readonly items = new Map<string, ArchivedItem>();
@@ -33,10 +37,21 @@ export class InMemoryArchiveStore implements ArchiveStore {
 
 // The message and block types Pi's own event carries, since the host does not re-export them (D8).
 type ContentBlock = TurnEndEvent["toolResults"][number]["content"][number];
-type TextBlock = Extract<ContentBlock, { type: "text" }>;
 
-function isTextBlock(block: ContentBlock): block is TextBlock {
-	return block.type === "text";
+/**
+ * Whether `block` is a text block carrying a string. One definition of "text block" over Pi's own
+ * event's content and over persisted content, where a null or malformed member is possible.
+ */
+export function isTextBlock(block: unknown): block is { type: "text"; text: string } {
+	if (typeof block !== "object" || block === null) return false;
+	const candidate = block as { type?: unknown; text?: unknown };
+	return candidate.type === "text" && typeof candidate.text === "string";
+}
+
+/** A tool result's raw text: every text block joined by one newline, or nothing when none carries text (M8). */
+function rawTextOf(content: readonly unknown[]): string {
+	const textBlocks = content.filter(isTextBlock);
+	return textBlocks.some(({ text }) => text.length > 0) ? textBlocks.map(({ text }) => text).join("\n") : "";
 }
 
 /** The id of the projected entry that persisted this tool result, by its call id (M7). */
@@ -68,8 +83,7 @@ export function toToolOutputCandidates(
 		const entryId = entryIdAt(event, index);
 		if (entryId.length === 0) return [];
 
-		const textBlocks = result.content.filter(isTextBlock);
-		const rawText = textBlocks.some(({ text }) => text.length > 0) ? textBlocks.map(({ text }) => text).join("\n") : "";
+		const rawText = rawTextOf(result.content);
 
 		return [
 			{
@@ -84,9 +98,30 @@ export function toToolOutputCandidates(
 	});
 }
 
+/** Every field a committed item persists: all of them but the text, which the item's id stands in for (D1). */
+const ARCHIVE_BATCH_ITEM_KEYS = [
+	"id",
+	"toolName",
+	"argsSummary",
+	"isError",
+	"stub",
+	"stubSize",
+	"outputSize",
+	"measured",
+	"cacheWriteCost",
+	"stubbedAtTurn",
+] as const satisfies readonly Exclude<keyof ArchivedItem, "rawText">[];
+
+/** One item as the record carries it: every listed field it has a value for, and never its text. */
+function persistedItem(item: ArchivedItem): Omit<ArchivedItem, "rawText"> {
+	const record: Record<string, unknown> = {};
+	for (const key of ARCHIVE_BATCH_ITEM_KEYS) if (item[key] !== undefined) record[key] = item[key];
+	return record as Omit<ArchivedItem, "rawText">;
+}
+
 /**
- * Translate a committed batch into Pi context_edit drafts (replacing text while
- * preserving any non-text content blocks) plus a taiknr-side-store custom entry.
+ * Translate a committed batch into Pi context_edit drafts (replacing text while preserving any non-text
+ * content blocks) plus a taiknr-archive-batch custom entry, which carries every item field but the text.
  */
 export function toSettlementDrafts(
 	batch: readonly ArchivedItem[],
@@ -94,7 +129,7 @@ export function toSettlementDrafts(
 ): SessionBoundaryDraft[] {
 	if (batch.length === 0) return [];
 	return [
-		{ type: "custom", customType: TAIKNR_SIDE_STORE_TYPE, data: batch },
+		{ type: "custom", customType: TAIKNR_ARCHIVE_BATCH_TYPE, data: batch.map(persistedItem) },
 		...batch.map((item) => ({
 			type: "context_edit" as const,
 			targetId: item.id,
@@ -110,12 +145,27 @@ export function toSettlementDrafts(
 	];
 }
 
+/** What a side-store entry carries, kept apart by type so each type's own shape stays its own. */
+type ArchiveBatch =
+	| { customType: typeof TAIKNR_SIDE_STORE_TYPE; items: ArchivedToolOutput[] }
+	| { customType: typeof TAIKNR_ARCHIVE_BATCH_TYPE; items: Omit<ArchivedToolOutput, "rawText">[] };
+
 /** The batch a custom entry carries, or nothing when the entry is foreign or malformed (M1). */
-function batchOf(entry: SessionEntry): ArchivedToolOutput[] | undefined {
-	if (entry.type !== "custom" || entry.customType !== TAIKNR_SIDE_STORE_TYPE) return undefined;
+function batchOf(entry: SessionEntry): ArchiveBatch | undefined {
+	if (entry.type !== "custom") return undefined;
 	const data: unknown = entry.data;
-	if (!Array.isArray(data) || data.length === 0) return undefined;
-	return data.every(isWellFormedItem) ? (data as ArchivedToolOutput[]) : undefined;
+	if (!Array.isArray(data) || data.length === 0 || !data.every(isWellFormedItem)) return undefined;
+	if (entry.customType === TAIKNR_SIDE_STORE_TYPE) {
+		// A legacy item carries its own text, so one without it is malformed and the entry is skipped whole.
+		const everyItemCarriesText = data.every((item) => typeof (item as { rawText?: unknown }).rawText === "string");
+		return everyItemCarriesText
+			? { customType: TAIKNR_SIDE_STORE_TYPE, items: data as ArchivedToolOutput[] }
+			: undefined;
+	}
+	if (entry.customType === TAIKNR_ARCHIVE_BATCH_TYPE) {
+		return { customType: TAIKNR_ARCHIVE_BATCH_TYPE, items: data as Omit<ArchivedToolOutput, "rawText">[] };
+	}
+	return undefined;
 }
 
 /** The item shape a persisted batch must carry: read-back's one definition, extra properties tolerated. */
@@ -128,16 +178,34 @@ function isWellFormedItem(value: unknown): boolean {
 		typeof item.toolName === "string" &&
 		typeof item.argsSummary === "string" &&
 		typeof item.stub === "string" &&
-		typeof item.rawText === "string" &&
 		typeof item.isError === "boolean"
 	);
 }
 
-/** Extract archived batches from Pi's active branch entries, in branch order. */
+/**
+ * Extract archived batches from Pi's active branch entries, in branch order. A legacy item carries its
+ * own text; a new-type item's text is rebuilt from the branch's tool result for its id, and an item
+ * this branch cannot resolve is dropped alone, before the store's nearest-leaf fold (S6).
+ */
 export function readArchiveBatchesFromBranch(entries: SessionEntry[]): ArchivedToolOutput[][] {
+	// One pass over the branch, so no item costs a host read of its own (T6).
+	const contentById = new Map<string, unknown>();
+	for (const entry of entries) {
+		if (entry.type === "message" && entry.message.role === "toolResult") {
+			contentById.set(entry.id, entry.message.content);
+		}
+	}
 	return entries.flatMap((entry) => {
 		const batch = batchOf(entry);
-		return batch === undefined ? [] : [batch];
+		if (batch === undefined) return [];
+		if (batch.customType === TAIKNR_SIDE_STORE_TYPE) return [batch.items];
+		const resolved = batch.items.flatMap((item) => {
+			const content = contentById.get(item.id);
+			const rawText = Array.isArray(content) ? rawTextOf(content) : "";
+			// The branch's text wins over any stray inline one, and an unresolved item stands in for nothing.
+			return rawText === "" ? [] : [{ ...item, rawText }];
+		});
+		return resolved.length === 0 ? [] : [resolved];
 	});
 }
 
@@ -168,9 +236,10 @@ export function readEligibleArchivedIds(entries: SessionEntry[]): ReadonlySet<st
 		if (entry.type === "context_edit") latestEditByTarget.set(entry.targetId, entry);
 	}
 
+	// Both entry types, read from the record alone: eligibility never needs an item's text (T4).
 	const eligible = new Set<string>();
-	for (const item of readArchiveBatchesFromBranch(entries).flat()) {
-		if (toolResultIds.has(item.id) && carriesStub(latestEditByTarget.get(item.id), item.stub)) eligible.add(item.id);
+	for (const { id, stub } of entries.flatMap((entry) => batchOf(entry)?.items ?? [])) {
+		if (toolResultIds.has(id) && carriesStub(latestEditByTarget.get(id), stub)) eligible.add(id);
 	}
 	return eligible;
 }

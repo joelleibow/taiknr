@@ -2,16 +2,17 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Usage as PiUsage } from "@earendil-works/pi-ai";
-import type {
-	AgentSession,
-	ExtensionContext,
-	SessionEntry,
-	SessionMessageEntry,
+import {
+	type AgentSession,
+	type ExtensionContext,
+	type SessionEntry,
+	SessionManager,
+	type SessionMessageEntry,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { ArchivedToolOutput } from "../../../src/domain/archived-output.js";
 import type { PathEntry } from "../../../src/domain/path-entry.js";
-import { TAIKNR_SIDE_STORE_TYPE } from "../../../src/infra/adapters/pi-archive-adapter.js";
+import { TAIKNR_ARCHIVE_BATCH_TYPE, TAIKNR_SIDE_STORE_TYPE } from "../../../src/infra/adapters/pi-archive-adapter.js";
 import { extractLatestUserPrompt } from "../../../src/infra/adapters/pi-context-adapter.js";
 import { createSessionReader, readPiTotal } from "../../../src/infra/adapters/pi-session-totals-adapter.js";
 import { installClassifierGuard, writeClassifierAgentConfig } from "../../support/classifier-guard.js";
@@ -232,6 +233,20 @@ test("a tool result carrying an image block is flagged as a non-text block", () 
 	expect(path[1]).toMatchObject({ kind: "toolResult", hasNonTextBlock: false });
 });
 
+test("a tool result with null content has no non-text block, and a malformed block counts as one", () => {
+	// Pi's `Message` type forbids both shapes, and a hand-edited or older file can carry them.
+	type ToolResultContent = Extract<SessionMessageEntry["message"], { role: "toolResult" }>["content"];
+	const path = pathOf([
+		toolResultEntry("t1", null as unknown as ToolResultContent),
+		toolResultEntry("t2", [null] as unknown as ToolResultContent),
+		toolResultEntry("t3", [{ type: "text", text: null }] as unknown as ToolResultContent),
+	]);
+	// A non-array content holds no blocks; a non-object member or a non-string text is not a text block.
+	expect(path[0]).toMatchObject({ kind: "toolResult", hasNonTextBlock: false });
+	expect(path[1]).toMatchObject({ kind: "toolResult", hasNonTextBlock: true });
+	expect(path[2]).toMatchObject({ kind: "toolResult", hasNonTextBlock: true });
+});
+
 test("a usage entry of another kind, a thinking-level change and a model change map to other kinds", () => {
 	const path = pathOf([
 		usageEntry("u1", "cache_miss", piUsage(1, 0.1)),
@@ -282,6 +297,50 @@ test("sideStoreBatches skips a malformed batch and reads a valid one back", () =
 		customEntry("c2", TAIKNR_SIDE_STORE_TYPE, batch),
 	];
 	expect(createSessionReader(contextOf(branch)).sideStoreBatches()).toEqual([batch]);
+});
+
+/** A tool-result message a real session manager persists, carrying one text block. */
+function toolResultMessage(toolCallId: string, text: string) {
+	return {
+		role: "toolResult" as const,
+		toolCallId,
+		toolName: "big_out",
+		content: [{ type: "text" as const, text }],
+		isError: false,
+		timestamp: 0,
+	};
+}
+
+/** An item as a `taiknr-archive-batch` record carries it: its base fields, with no text. */
+function persistedItem(id: string) {
+	return { id, stub: "s", toolName: "big_out", argsSummary: "", isError: false };
+}
+
+test("sideStoreBatches reads the branch, so a new-type entry on an abandoned branch is absent", () => {
+	const manager = SessionManager.inMemory();
+	const rootId = manager.appendMessage({ role: "user", content: "root", timestamp: 0 });
+	const abandonedId = manager.appendMessage(toolResultMessage("call-0", "abandoned"));
+	manager.appendCustomEntry(TAIKNR_ARCHIVE_BATCH_TYPE, [persistedItem(abandonedId)]);
+	manager.branch(rootId);
+	const keptId = manager.appendMessage(toolResultMessage("call-1", "kept"));
+	manager.appendCustomEntry(TAIKNR_ARCHIVE_BATCH_TYPE, [persistedItem(keptId)]);
+
+	expect(createSessionReader(contextOf(manager.getBranch(), manager.getEntries())).sideStoreBatches()).toEqual([
+		[{ ...persistedItem(keptId), rawText: "kept" }],
+	]);
+});
+
+test("sideStoreBatches rebuilds only from tool results on the branch, not from the whole file", () => {
+	const manager = SessionManager.inMemory();
+	const rootId = manager.appendMessage({ role: "user", content: "root", timestamp: 0 });
+	const abandonedId = manager.appendMessage(toolResultMessage("call-0", "abandoned"));
+	manager.branch(rootId);
+	const keptId = manager.appendMessage(toolResultMessage("call-1", "kept"));
+	manager.appendCustomEntry(TAIKNR_ARCHIVE_BATCH_TYPE, [persistedItem(abandonedId), persistedItem(keptId)]);
+
+	expect(createSessionReader(contextOf(manager.getBranch(), manager.getEntries())).sideStoreBatches()).toEqual([
+		[{ ...persistedItem(keptId), rawText: "kept" }],
+	]);
 });
 
 // --- the pin over a real session ---------------------------------------------------------------
