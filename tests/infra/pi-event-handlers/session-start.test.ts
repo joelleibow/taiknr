@@ -22,7 +22,13 @@ import {
 	TaiknrConfigError,
 } from "../../../src/config/taiknr-config.js";
 import type { ArchivedItem, ArchivedToolOutput } from "../../../src/domain/archived-output.js";
-import { InMemoryArchiveStore, TAIKNR_SIDE_STORE_TYPE } from "../../../src/infra/adapters/pi-archive-adapter.js";
+import {
+	InMemoryArchiveStore,
+	readEligibleArchivedIds,
+	TAIKNR_ARCHIVE_BATCH_TYPE,
+	TAIKNR_SIDE_STORE_TYPE,
+} from "../../../src/infra/adapters/pi-archive-adapter.js";
+import { createPiSizeEstimatorAdapter } from "../../../src/infra/adapters/pi-size-estimator-adapter.js";
 import { registerSessionStartHandler } from "../../../src/infra/pi-event-handlers/session-start.js";
 import { createContextStub, createFakePi } from "../../support/fake-pi.js";
 import { twoCompactionPath } from "../../support/two-compaction-path.js";
@@ -88,6 +94,24 @@ function item(id: string): ArchivedItem {
 		outputSize: 0,
 		measured: false,
 	};
+}
+
+/** An item as a `taiknr-archive-batch` record carries it: every field but the text. */
+function persistedItem(id: string): Omit<ArchivedItem, "rawText"> {
+	const { rawText: _text, ...rest } = item(id);
+	return rest;
+}
+
+/** A tool-result message a real session manager persists, its content as the case wants it. */
+function toolResultMessage(toolCallId: string, content: unknown) {
+	return {
+		role: "toolResult",
+		toolCallId,
+		toolName: "bash",
+		content,
+		isError: false,
+		timestamp: 0,
+	} as unknown as Parameters<SessionManager["appendMessage"]>[0];
 }
 
 /** A real branch carrying one side-store entry per batch handed to it. */
@@ -390,4 +414,105 @@ test("a config file edited after session start changes nothing until the next se
 
 	startSession(fake, createContextStub({ cwd: workDirectory, trusted: false, branch: [] }));
 	expect(readyConfig(session.state).enabled).toBe(false);
+});
+
+/** A branch holding two new-type items, the first's tool result carrying `content`. */
+function branchWithUnreadableFirst(content: unknown): { manager: SessionManager; badId: string; goodId: string } {
+	const manager = SessionManager.inMemory();
+	const badId = manager.appendMessage(toolResultMessage("call-1", content));
+	const goodId = manager.appendMessage(toolResultMessage("call-2", [{ type: "text", text: "ok" }]));
+	manager.appendCustomEntry(TAIKNR_ARCHIVE_BATCH_TYPE, [persistedItem(badId), persistedItem(goodId)]);
+	return { manager, badId, goodId };
+}
+
+test("a restore survives a tool result with null content and loads the item it can resolve", () => {
+	const session = createSessionConfig();
+	const store = new InMemoryArchiveStore();
+	const { fake } = register(session, store);
+	const { manager, goodId } = branchWithUnreadableFirst(null);
+
+	expect(() =>
+		startSession(fake, createContextStub({ cwd: workDirectory, trusted: false, branch: manager.getBranch() })),
+	).not.toThrow();
+
+	expect(store.getAll()).toEqual([{ ...persistedItem(goodId), rawText: "ok" }]);
+});
+
+test("a restore survives a content array holding a null block and loads the item it can resolve", () => {
+	const session = createSessionConfig();
+	const store = new InMemoryArchiveStore();
+	const { fake } = register(session, store);
+	const { manager, goodId } = branchWithUnreadableFirst([null]);
+
+	expect(() =>
+		startSession(fake, createContextStub({ cwd: workDirectory, trusted: false, branch: manager.getBranch() })),
+	).not.toThrow();
+
+	expect(store.getAll()).toEqual([{ ...persistedItem(goodId), rawText: "ok" }]);
+});
+
+test("an unresolved new-type item at the leaf leaves the older legacy item standing", () => {
+	const session = createSessionConfig();
+	const store = new InMemoryArchiveStore();
+	const { fake } = register(session, store);
+	const manager = SessionManager.inMemory();
+	const id = manager.appendMessage(toolResultMessage("call-1", null));
+	manager.appendCustomEntry(TAIKNR_SIDE_STORE_TYPE, [item(id)]);
+	manager.appendCustomEntry(TAIKNR_ARCHIVE_BATCH_TYPE, [persistedItem(id)]);
+
+	startSession(fake, createContextStub({ cwd: workDirectory, trusted: false, branch: manager.getBranch() }));
+
+	expect(store.getAll()).toEqual([item(id)]);
+});
+
+test("a pre-compaction new-type item still resolves its tool result", () => {
+	const session = createSessionConfig();
+	const store = new InMemoryArchiveStore();
+	const { fake, conversation } = register(session, store);
+	const manager = SessionManager.inMemory();
+	manager.appendMessage({ role: "user", content: "go", timestamp: 0 });
+	const id = manager.appendMessage(toolResultMessage("call-1", [{ type: "text", text: "before the compaction" }]));
+	manager.appendCustomEntry(TAIKNR_ARCHIVE_BATCH_TYPE, [persistedItem(id)]);
+	manager.appendContextEdit(id, { content: [{ type: "text", text: `[archived ${id}]` }] });
+	const firstKept = manager.appendMessage({ role: "user", content: "after it", timestamp: 0 });
+	manager.appendCompaction("summary", firstKept, 100);
+
+	startSession(fake, createContextStub({ cwd: workDirectory, trusted: false, branch: manager.getBranch() }));
+
+	expect(store.getAll()).toEqual([{ ...persistedItem(id), rawText: "before the compaction" }]);
+	expect(conversation.current().marks.has(id)).toBe(true);
+	// Marked and still recallable: the mark follows the compaction, not the item's eligibility.
+	expect(readEligibleArchivedIds(manager.getBranch()).has(id)).toBe(true);
+});
+
+test("a new-type item whose metrics are invalid loads as an old item, sized from its rebuilt text", () => {
+	const session = createSessionConfig();
+	const store = new InMemoryArchiveStore();
+	const { fake } = register(session, store);
+	const manager = SessionManager.inMemory();
+	const badId = manager.appendMessage(toolResultMessage("call-1", [{ type: "text", text: "bad output" }]));
+	const goodId = manager.appendMessage(toolResultMessage("call-2", [{ type: "text", text: "good output" }]));
+	manager.appendCustomEntry(TAIKNR_ARCHIVE_BATCH_TYPE, [
+		{ ...persistedItem(badId), stubSize: -1, measured: true, stubbedAtTurn: 3 },
+		{ ...persistedItem(goodId), outputSize: 11, measured: true, stubbedAtTurn: 3 },
+	]);
+
+	startSession(fake, createContextStub({ cwd: workDirectory, trusted: false, branch: manager.getBranch() }));
+
+	const estimator = createPiSizeEstimatorAdapter();
+	const bad = store.get(badId);
+	expect(bad).toEqual({
+		...persistedItem(badId),
+		rawText: "bad output",
+		stubSize: estimator.estimate(persistedItem(badId).stub),
+		outputSize: estimator.estimate("bad output"),
+		measured: false,
+	});
+	expect(store.get(goodId)).toEqual({
+		...persistedItem(goodId),
+		rawText: "good output",
+		outputSize: 11,
+		measured: true,
+		stubbedAtTurn: 3,
+	});
 });

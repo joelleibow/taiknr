@@ -32,11 +32,11 @@ A turn that fails or is interrupted stages its outputs too. They wait, and the n
 
 ### What a stub does not do
 
-A stub hides an output from the model, and nothing else. It isn't redaction, and it isn't deletion. The raw text stays in the session's JSONL file, in the terminal UI and in exports. A second copy goes into a `taiknr-side-store` entry the model never sees. Navigate to a branch from before the stub and the model sees the raw output again. The original is never lost, and never hidden from you.
+A stub hides an output from the model, and nothing else. It isn't redaction, and it isn't deletion. The raw text stays in pi's tool-result entry in the session's JSONL file, in the terminal UI and in exports. Settlement records a `taiknr-archive-batch` entry the model never sees, holding the entry id, stub and metrics without duplicating the text (older sessions keep their legacy `taiknr-side-store` entries and still load). Navigate to a branch from before the stub and the model sees the raw output again. The original is never lost, and never hidden from you.
 
 ### What stubbing costs
 
-Every stubbed output sits on disk twice: once as the tool result, once in its side-store record. So a session file holds roughly twice the bytes of what it archived. Each compaction prunes the archive: an item leaves once its output falls before the previous compaction's kept boundary (ADR 0013). Between compactions the archive grows with the branch, with no other ceiling.
+Each new stubbed output writes its raw text once, in pi's tool-result entry, and its `taiknr-archive-batch` record adds only the item's stub and metrics metadata (ADR 0015). Outputs archived by older builds' `taiknr-side-store` entries still sit on disk twice, and those entries are never rewritten, so historical files keep those bytes while new settlements do not. Each compaction prunes the archive: an item leaves once its output falls before the previous compaction's kept boundary (ADR 0013). Between compactions the archive grows with the branch, with no other ceiling.
 
 ## Recall
 

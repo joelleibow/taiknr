@@ -17,9 +17,12 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { CONFIG_FILE_NAME } from "../../../src/config/taiknr-config.js";
-import { type ArchivedItem, type ArchivedToolOutput, asArchivedItem } from "../../../src/domain/archived-output.js";
+import { type ArchivedItem, asArchivedItem } from "../../../src/domain/archived-output.js";
 import { isValidRoundRecord, TAIKNR_ROUND_RECORD_TYPE } from "../../../src/domain/conversation-record.js";
-import { TAIKNR_SIDE_STORE_TYPE } from "../../../src/infra/adapters/pi-archive-adapter.js";
+import {
+	readArchiveBatchesFromBranch,
+	TAIKNR_ARCHIVE_BATCH_TYPE,
+} from "../../../src/infra/adapters/pi-archive-adapter.js";
 import {
 	type ClassifierGuard,
 	installClassifierGuard,
@@ -78,13 +81,13 @@ function competitorExtension(): InlineExtension {
 	};
 }
 
-/** The side-store batches the branch carries, in branch order. */
-function sideStoreBatches(session: AgentSession): ArchivedToolOutput[][] {
+/** The side-store records the branch carries, in branch order, as the file holds them. */
+function sideStoreBatches(session: AgentSession): Omit<ArchivedItem, "rawText">[][] {
 	return session.sessionManager
 		.getBranch()
 		.flatMap((entry) =>
-			entry.type === "custom" && entry.customType === TAIKNR_SIDE_STORE_TYPE
-				? [entry.data as ArchivedToolOutput[]]
+			entry.type === "custom" && entry.customType === TAIKNR_ARCHIVE_BATCH_TYPE
+				? [entry.data as Omit<ArchivedItem, "rawText">[]]
 				: [],
 		);
 }
@@ -141,14 +144,16 @@ test("a settled run stubs its large output, keeps the image and records the item
 		argsSummary: "{}",
 		isError: false,
 		stub: STUB.replace("{id}", id),
-		rawText: BIG_TEXT,
 	});
+	expect(Object.hasOwn(batches[0][0], "rawText")).toBe(false);
 	// The metrics the figures read, by type and never by value: this suite's faux provider rewrites every
 	// response's usage to characters / 4 at zero cost, so it proves wiring and no figure (its `measured`
 	// flag would move the moment the gate could measure the item). What proves the figures is
 	// `agent-before-settle.test.ts`'s draft case and the use case's, with usage and cost scripted.
 	// The run applies two responses (the tool call, then the answer), so the ordinal it commits at is 2.
-	const stored = asArchivedItem(batches[0][0]) as ArchivedItem;
+	const [[hydrated]] = readArchiveBatchesFromBranch(session.sessionManager.getBranch());
+	expect(hydrated.rawText).toBe(BIG_TEXT);
+	const stored = asArchivedItem(hydrated) as ArchivedItem;
 	expect(stored.measured).toEqual(expect.any(Boolean));
 	expect(stored.stubSize).toBeGreaterThanOrEqual(0);
 	expect(stored.outputSize).toBeGreaterThanOrEqual(0);
@@ -213,7 +218,7 @@ test("the recorded item costs the request after the settlement no context", asyn
 
 	expect(errors).toEqual([]);
 	expect(sideStoreBatches(session)).toHaveLength(1);
-	expect(JSON.stringify(transcript)).not.toContain(TAIKNR_SIDE_STORE_TYPE);
+	expect(JSON.stringify(transcript)).not.toContain(TAIKNR_ARCHIVE_BATCH_TYPE);
 	expect(JSON.stringify(transcript)).not.toContain(BIG_TEXT);
 	expect(JSON.stringify(transcript)).toContain(STUB.replace("{id}", latestToolResultEntryId(session)));
 });
@@ -311,7 +316,7 @@ test("a compaction keeps the side-store entry it carried before the kept range",
 	expect(errors).toEqual([]);
 	const branch = session.sessionManager.getBranch();
 	const sideStoreIndex = branch.findIndex(
-		(entry) => entry.type === "custom" && entry.customType === TAIKNR_SIDE_STORE_TYPE,
+		(entry) => entry.type === "custom" && entry.customType === TAIKNR_ARCHIVE_BATCH_TYPE,
 	);
 	const compaction = branch.findLast(({ type }) => type === "compaction");
 	const firstKeptEntryId = compaction?.type === "compaction" ? compaction.firstKeptEntryId : "";
@@ -597,8 +602,7 @@ test("the pending-archive figure holds from the first staged output until a resp
 	await agent.prompt("run it");
 
 	expect(errors).toEqual([]);
-	const [batch] = sideStoreBatches(agent);
-	const output = batch?.[0];
+	const [[output]] = readArchiveBatchesFromBranch(agent.sessionManager.getBranch());
 	const stored = output === undefined ? undefined : asArchivedItem(output);
 	if (stored === undefined) throw new Error("expected the settled run's item in the side store");
 	const held = stored.outputSize - stored.stubSize;
