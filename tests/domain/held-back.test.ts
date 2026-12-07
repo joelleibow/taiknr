@@ -27,14 +27,16 @@ function view(overrides: Partial<ItemView> = {}): ItemView {
 function pendingArchiveOf(input: {
 	pending?: ArchivedItem[];
 	pathToolResultIds?: string[];
+	marks?: string[];
 	views?: ItemView[];
-	turnOrdinal?: number;
+	stubbedInCount?: string[];
 }): number {
 	return pendingArchive({
 		pending: input.pending ?? [],
 		pathToolResultIds: new Set(input.pathToolResultIds ?? []),
+		marks: new Map((input.marks ?? []).map((id) => [id, { turn: 0, recalledTurns: 0 }])),
 		views: input.views ?? [],
-		turnOrdinal: input.turnOrdinal ?? 0,
+		stubbedInCount: new Set(input.stubbedInCount ?? []),
 	});
 }
 
@@ -99,23 +101,48 @@ test("P2 a pending output whose tool result is off the path counts nothing", () 
 	expect(pendingArchiveOf({ pending: [off, on], pathToolResultIds: ["p2"] })).toBe(870);
 });
 
-test("P3 an item committed at the current ordinal counts until a response carries its stub", () => {
-	const current = view({ item: item({ id: "c1", outputSize: 1_500, stubSize: 20, stubbedAtTurn: 7 }) });
+test("P3 a committed item the count does not carry the stub for still counts", () => {
+	// The turn ordinal says nothing here: a stopped reply that carried usage advanced it on the base, and
+	// the item was dropped from the figure before the context count had moved. Position alone decides.
+	const carried = view({ item: item({ id: "c1", outputSize: 1_500, stubSize: 20, stubbedAtTurn: 7 }) });
 	const earlier = view({ item: item({ id: "c2", outputSize: 900, stubSize: 20, stubbedAtTurn: 6 }) });
 
-	expect(pendingArchiveOf({ views: [current, earlier], turnOrdinal: 7 })).toBe(1_480);
+	expect(pendingArchiveOf({ views: [carried, earlier] })).toBe(1_480 + 880);
 });
 
-test("P4 an item the request does not carry contributes nothing even at the current ordinal", () => {
-	const ineligible = view({ item: item({ id: "i1", stubbedAtTurn: 7 }), eligible: false });
-	const marked = view({ item: item({ id: "m1", stubbedAtTurn: 7 }), mark: { turn: 6, recalledTurns: 0 } });
-	const old = view({ item: item({ id: "o1" }) });
+test("P4 an item the count already carries the stub for contributes nothing", () => {
+	const carried = view({ item: item({ id: "c1", outputSize: 900, stubSize: 20, stubbedAtTurn: 7 }) });
 
-	expect(pendingArchiveOf({ views: [ineligible, marked, old], turnOrdinal: 7 })).toBe(0);
+	expect(pendingArchiveOf({ views: [carried], stubbedInCount: ["c1"] })).toBe(0);
+	expect(pendingArchiveOf({ views: [carried] })).toBe(880);
 });
 
-test("P5 nothing pending and nothing committed since the last response is 0, as a number", () => {
-	const total = pendingArchiveOf({ turnOrdinal: 7 });
+test("P6 a pending item a compaction marked contributes nothing", () => {
+	const summarized = item({ id: "p1", outputSize: 1_500, stubSize: 20 });
+	const kept = item({ id: "p2", outputSize: 900, stubSize: 30 });
+
+	expect(pendingArchiveOf({ pending: [summarized, kept], pathToolResultIds: ["p1", "p2"], marks: ["p1"] })).toBe(870);
+});
+
+test("P7 a marked or ineligible committed item contributes nothing, whatever the count carries", () => {
+	// Both are stamped at turn 0, which the base's ordinal rule counted; a mark and an ineligibility are
+	// what stop them here, and neither of them asks the count for anything.
+	const marked = view({
+		item: item({ id: "m1", outputSize: 1_500, stubSize: 20, stubbedAtTurn: 0 }),
+		mark: { turn: 6, recalledTurns: 0 },
+	});
+	const ineligible = view({
+		item: item({ id: "i1", outputSize: 900, stubSize: 20, stubbedAtTurn: 0 }),
+		eligible: false,
+	});
+
+	expect(pendingArchiveOf({ views: [marked, ineligible] })).toBe(0);
+	expect(pendingArchiveOf({ views: [marked, ineligible], stubbedInCount: ["m1", "i1"] })).toBe(0);
+});
+
+test("P5 nothing pending and every carried item already counted as stubbed is 0, as a number", () => {
+	const carried = view({ item: item({ id: "c1", stubbedAtTurn: 7 }) });
+	const total = pendingArchiveOf({ views: [carried], stubbedInCount: ["c1"] });
 
 	expect(total).toBe(0);
 	expect(typeof total).toBe("number");

@@ -1,4 +1,5 @@
-import { type ArchivedItem, committedSinceLastResponse, type ItemView, isCarried } from "./archived-output.js";
+import { type ArchivedItem, type ItemView, isCarried } from "./archived-output.js";
+import type { Mark } from "./conversation-record.js";
 
 /** What a request stops sending once it carries the item's stub: its output's size less its stub's. */
 export function heldBackBy(item: ArchivedItem): number {
@@ -22,25 +23,26 @@ export function turnHeldBack(items: readonly ItemView[], recalledIds: readonly s
 }
 
 /**
- * The tokens pending archive (design §4.2's *P*): what the next round's first request stops sending
- * once this round's tool results are stubbed. It sums the items the request does not carry yet — the
- * pending ones whose tool result is on the path — and the ones it does, committed since the last
- * applied response, so the figure holds from the first staged output until the push where the context
- * figure drops. Every pending item passed `minCharsToArchive` at staging, so it sizes nothing and tests
- * no threshold, and none of it is in a held-back figure.
+ * The tokens pending archive: what the next round's first request stops sending once this round's tool
+ * results are stubbed, held from the first staged output until the push where the context count drops.
+ * It sums output size less stub size over the pending items whose tool result is on the path and whom
+ * no compaction marked, and over the carried committed items whose latest `context_edit` before the
+ * context count's anchor does not carry taiknr's stub. Every pending item passed `minCharsToArchive` at
+ * staging, so it sizes nothing and tests no threshold, and none of it is in a held-back figure.
  */
 export function pendingArchive(input: {
 	pending: readonly ArchivedItem[];
 	pathToolResultIds: ReadonlySet<string>;
+	marks: ReadonlyMap<string, Mark>;
 	views: readonly ItemView[];
-	turnOrdinal: number;
+	stubbedInCount: ReadonlySet<string>;
 }): number {
 	let total = 0;
 	for (const item of input.pending) {
-		if (input.pathToolResultIds.has(item.id)) total += heldBackBy(item);
+		if (input.pathToolResultIds.has(item.id) && !input.marks.has(item.id)) total += heldBackBy(item);
 	}
 	for (const view of input.views) {
-		if (committedSinceLastResponse(view, input.turnOrdinal)) total += heldBackBy(view.item);
+		if (isCarried(view) && !input.stubbedInCount.has(view.item.id)) total += heldBackBy(view.item);
 	}
 	return total;
 }

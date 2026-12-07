@@ -135,8 +135,8 @@ test("the turn figure is the previous request's held-back figure, never the accr
 	expect(pushed.tokensHeldBackTurn).toBe(-20);
 });
 
-test("the pending archive is the path's pending items and the items committed since the last response", () => {
-	// c1 was committed at the current ordinal and c2 before it, and only p1's tool result is on the path.
+test("the pending archive is the path's unmarked pending items and the committed items the count does not carry", () => {
+	// p2 is marked by a compaction and c1's stub the count already carries, so p1 and c2 alone count.
 	const items = [item("c1", 1_500, 20), item("c2", 2_000, 20)].map((archived, index) => ({
 		...archived,
 		stubbedAtTurn: index === 0 ? 7 : 6,
@@ -144,11 +144,20 @@ test("the pending archive is the path's pending items and the items committed si
 	const state = stateWith({
 		turnOrdinal: 7,
 		pendingItems: [item("p1", 900, 30), item("p2", 4_000, 30)],
+		marks: new Map([["p2", { turn: 0, recalledTurns: 0 }]]),
 	});
+	const readings: FigureReadings = {
+		...readingsOf(["c1", "c2"]),
+		pathToolResultIds: new Set(["p1", "p2"]),
+		stubbedInCount: new Set(["c1"]),
+	};
 
-	const pushed = composeFigures({ ...readingsOf(["c1", "c2"]), pathToolResultIds: new Set(["p1"]) }, state, items);
+	const pushed = composeFigures(readings, state, items);
 
-	expect(pushed.pendingArchive).toBe(2_350);
+	expect(pushed.pendingArchive).toBe(2_850);
+	expect(composeFigures({ ...readings, stubbedInCount: new Set(["c2"]) }, state, items).pendingArchive).toBe(2_350);
+	// The turn figure is the carried items' held-back sum, untouched by either of them.
+	expect(pushed.tokensHeldBackTurn).toBe(1_480 + 1_980);
 });
 
 test("no display installed evaluates no reading", () => {

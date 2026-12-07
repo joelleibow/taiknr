@@ -56,8 +56,9 @@ export function composeFigures(
 		pendingArchive: pendingArchive({
 			pending: state.pendingItems,
 			pathToolResultIds: readings.pathToolResultIds,
+			marks: state.marks,
 			views,
-			turnOrdinal: state.turnOrdinal,
+			stubbedInCount: readings.stubbedInCount,
 		}),
 		sizesMeasured: counted.measured,
 		sizesEstimated: counted.estimated,
