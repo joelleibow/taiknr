@@ -14,6 +14,7 @@ import {
 	InMemoryArchiveStore,
 	readArchiveBatchesFromBranch,
 	readEligibleArchivedIds,
+	readStubbedInCountIds,
 	TAIKNR_ARCHIVE_BATCH_TYPE,
 	TAIKNR_SIDE_STORE_TYPE,
 	toSettlementDrafts,
@@ -873,4 +874,123 @@ test("a fork of a branch carrying a new-type record hydrates the same item", () 
 		expect(callIds).toEqual(["call-1"]);
 		expect(readArchiveBatchesFromBranch(forked.getBranch())).toEqual([[{ ...persisted(forkedId), rawText: "forked" }]]);
 	});
+});
+
+// --- the pre-anchor stub set the context count's figure already carries --------------------------
+
+/** An item as a batch carries it, with the stub a case wants compared. */
+function withStub(id: string, stub: string): ArchivedItem {
+	return { ...item(id), stub };
+}
+
+/** An item as a `taiknr-archive-batch` record carries it, with the stub a case wants compared. */
+function persistedWithStub(id: string, stub: string): Omit<ArchivedItem, "rawText"> {
+	const { rawText: _text, ...rest } = withStub(id, stub);
+	return rest;
+}
+
+/** A branch's entry positions by id, the index space `anchorPosition` is in. */
+function positionOf(branch: readonly SessionEntry[], id: string): number {
+	return branch.findIndex((entry) => entry.id === id);
+}
+
+test("B1 a pre-compaction stub stays in the count when another extension edits the item after the compaction", () => {
+	const manager = SessionManager.inMemory();
+	const id = manager.appendMessage(toolResult());
+	manager.appendCustomEntry(TAIKNR_ARCHIVE_BATCH_TYPE, [persisted(id)]);
+	manager.appendContextEdit(id, stubContent(id));
+	const compaction = manager.appendCompaction("summary", id, 100);
+	manager.appendContextEdit(id, { content: [{ type: "text", text: "redacted" }] });
+	const branch = manager.getBranch();
+
+	expect(readStubbedInCountIds(branch, positionOf(branch, compaction))).toEqual(new Set([id]));
+});
+
+test("B2 an item committed after the compaction is out of the count at that compaction", () => {
+	const manager = SessionManager.inMemory();
+	const prompt = manager.appendMessage({ role: "user", content: "go", timestamp: 0 });
+	manager.appendCompaction("summary", prompt, 100);
+	const id = manager.appendMessage(toolResult());
+	manager.appendCustomEntry(TAIKNR_ARCHIVE_BATCH_TYPE, [persisted(id)]);
+	manager.appendContextEdit(id, stubContent(id));
+	const branch = manager.getBranch();
+
+	expect(readStubbedInCountIds(branch, positionOf(branch, prompt))).toEqual(new Set());
+});
+
+test("B3 an item whose latest edit before the anchor carries the stub is in the count", () => {
+	const manager = SessionManager.inMemory();
+	const carried = manager.appendMessage(toolResult({ toolCallId: "call-1" }));
+	manager.appendCustomEntry(TAIKNR_ARCHIVE_BATCH_TYPE, [persisted(carried)]);
+	manager.appendContextEdit(carried, stubContent(carried));
+	const anchor = manager.appendMessage({ role: "user", content: "next", timestamp: 0 });
+	const later = manager.appendMessage(toolResult({ toolCallId: "call-2" }));
+	manager.appendCustomEntry(TAIKNR_ARCHIVE_BATCH_TYPE, [persisted(later)]);
+	manager.appendContextEdit(later, stubContent(later));
+	const branch = manager.getBranch();
+
+	expect(readStubbedInCountIds(branch, positionOf(branch, anchor))).toEqual(new Set([carried]));
+});
+
+test("B4 an item whose latest edit before the anchor replaces the stub is out of the count", () => {
+	const manager = SessionManager.inMemory();
+	const id = manager.appendMessage(toolResult());
+	manager.appendCustomEntry(TAIKNR_ARCHIVE_BATCH_TYPE, [persisted(id)]);
+	manager.appendContextEdit(id, stubContent(id));
+	manager.appendContextEdit(id, { content: [{ type: "text", text: "redacted" }] });
+	const branch = manager.getBranch();
+
+	expect(readStubbedInCountIds(branch, branch.length)).toEqual(new Set());
+});
+
+test("B5 a foreign edit before the anchor that keeps the stub first still counts as stubbed", () => {
+	const manager = SessionManager.inMemory();
+	const id = manager.appendMessage(toolResult());
+	manager.appendCustomEntry(TAIKNR_ARCHIVE_BATCH_TYPE, [persisted(id)]);
+	manager.appendContextEdit(id, stubContent(id));
+	manager.appendContextEdit(id, stubContent(id, { type: "image", data: "AAAA", mimeType: "image/png" }));
+	const branch = manager.getBranch();
+
+	expect(readStubbedInCountIds(branch, branch.length)).toEqual(new Set([id]));
+});
+
+test("B6 both batch types own an item's stub, and the nearest one decides", () => {
+	const nearestNew = SessionManager.inMemory();
+	const id = nearestNew.appendMessage(toolResult());
+	nearestNew.appendCustomEntry(TAIKNR_SIDE_STORE_TYPE, [withStub(id, "[first]")]);
+	nearestNew.appendCustomEntry(TAIKNR_ARCHIVE_BATCH_TYPE, [persistedWithStub(id, "[second]")]);
+	nearestNew.appendContextEdit(id, { content: [{ type: "text", text: "[second]" }] });
+	const newTypeBranch = nearestNew.getBranch();
+
+	expect(readStubbedInCountIds(newTypeBranch, newTypeBranch.length)).toEqual(new Set([id]));
+
+	const nearestOld = SessionManager.inMemory();
+	const other = nearestOld.appendMessage(toolResult());
+	nearestOld.appendCustomEntry(TAIKNR_ARCHIVE_BATCH_TYPE, [persistedWithStub(other, "[second]")]);
+	nearestOld.appendCustomEntry(TAIKNR_SIDE_STORE_TYPE, [withStub(other, "[first]")]);
+	nearestOld.appendContextEdit(other, { content: [{ type: "text", text: "[second]" }] });
+	const oldTypeBranch = nearestOld.getBranch();
+
+	expect(readStubbedInCountIds(oldTypeBranch, oldTypeBranch.length)).toEqual(new Set());
+});
+
+test("B6 a target with no batch entry is out of the count, and so is an empty branch", () => {
+	const manager = SessionManager.inMemory();
+	const id = manager.appendMessage(toolResult());
+	manager.appendContextEdit(id, stubContent(id));
+	const branch = manager.getBranch();
+
+	expect(readStubbedInCountIds(branch, branch.length)).toEqual(new Set());
+	expect(readStubbedInCountIds([], 0)).toEqual(new Set());
+});
+
+test("B6 a malformed batch owns no stub, and a null tool result's content is never read", () => {
+	type ToolResultContent = ToolResult["content"];
+	const manager = SessionManager.inMemory();
+	const id = manager.appendMessage(toolResult({ content: null as unknown as ToolResultContent }));
+	manager.appendCustomEntry(TAIKNR_ARCHIVE_BATCH_TYPE, ["not an item"]);
+	manager.appendContextEdit(id, stubContent(id));
+	const branch = manager.getBranch();
+
+	expect(readStubbedInCountIds(branch, branch.length)).toEqual(new Set());
 });

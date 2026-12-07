@@ -226,6 +226,24 @@ export function readToolResultIds(entries: readonly SessionEntry[]): ReadonlySet
 }
 
 /**
+ * The ids of the items the context count's own anchor already carries a stub for, which is what the
+ * pending archive subtracts: the nearest leaf's batch owns each item's stub, and the latest
+ * `context_edit` strictly below `anchorPosition` decides whether pi's projection at that anchor still
+ * carries it (design decision 3). One pass, and no tool result's content is read.
+ */
+export function readStubbedInCountIds(entries: SessionEntry[], anchorPosition: number): ReadonlySet<string> {
+	const stubById = new Map<string, string>();
+	const latestEditBeforeAnchor = new Map<string, ContextEditEntry>();
+	entries.forEach((entry, position) => {
+		for (const item of batchOf(entry)?.items ?? []) stubById.set(item.id, item.stub);
+		if (entry.type === "context_edit" && position < anchorPosition) latestEditBeforeAnchor.set(entry.targetId, entry);
+	});
+	return new Set(
+		[...stubById].flatMap(([id, stub]) => (carriesStub(latestEditBeforeAnchor.get(id), stub) ? [id] : [])),
+	);
+}
+
+/**
  * The ids of the items that may be recalled: a tool-result entry with the item's id is on `entries`,
  * and the latest `context_edit` targeting it there carries taiknr's stub (design decision 5).
  */

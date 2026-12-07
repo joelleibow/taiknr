@@ -54,6 +54,7 @@ function readingsOf(eligibleIds: string[], costDollars = 0, tokens = 0): FigureR
 		eligibleIds: new Set(eligibleIds),
 		pathToolResultIds: new Set(eligibleIds),
 		context: { tokens: null, window: null },
+		stubbedInCount: new Set(),
 		piTotal: { tokens, costDollars },
 	};
 }

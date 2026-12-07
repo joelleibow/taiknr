@@ -47,6 +47,7 @@ function readingsOf(eligibleIds: string[], costDollars = 0, tokens = 0): FigureR
 		eligibleIds: new Set(eligibleIds),
 		pathToolResultIds: new Set(eligibleIds),
 		context: { tokens: null, window: null },
+		stubbedInCount: new Set(),
 		piTotal: { tokens, costDollars },
 	};
 }
@@ -91,6 +92,7 @@ test("a push sends the composition's own figures to the display", () => {
 		eligibleIds: new Set(["a1"]),
 		pathToolResultIds: new Set(["a1"]),
 		context: { tokens: 1_200, window: 10_000 },
+		stubbedInCount: new Set(),
 		piTotal: { tokens: 1_200, costDollars: 3.5 },
 	};
 
@@ -263,6 +265,7 @@ test("the context figure is the reading's count and percent over the window", ()
 		eligibleIds: new Set(),
 		pathToolResultIds: new Set(),
 		context: { tokens: 1_200, window: 10_000 },
+		stubbedInCount: new Set(),
 		piTotal: { tokens: 0, costDollars: 0 },
 	};
 

@@ -70,6 +70,17 @@ test("I5 an item whose end is older than its commit is outside the mean", () => 
 	expect(meanActiveTurns(items, 10, {})).toBe(8);
 });
 
+test("I7 a mark older than the item's commit leaves it out of the mean", () => {
+	const markedBeforeCommit = view({ item: item({ id: "a1", stubbedAtTurn: 4 }), mark: { turn: 2, recalledTurns: 0 } });
+	const markedAtCommit = view({ item: item({ id: "a2", stubbedAtTurn: 2 }), mark: { turn: 2, recalledTurns: 0 } });
+	const unmarked = view({ item: item({ id: "a3", stubbedAtTurn: 2 }) });
+
+	expect(activeTurns(markedBeforeCommit, 10, {})).toBeUndefined();
+	expect(activeTurns(markedAtCommit, 10, {})).toBe(0);
+	// The one before its commit is outside the population: (0 + 8) / 2, not (0 + 0 + 8) / 3.
+	expect(meanActiveTurns([markedBeforeCommit, markedAtCommit, unmarked], 10, {})).toBe(4);
+});
+
 test("I6 no item in the population reads 0 as a number", () => {
 	expect(meanActiveTurns([], 10, {})).toBe(0);
 });
