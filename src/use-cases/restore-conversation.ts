@@ -77,13 +77,15 @@ export function restoreConversation(event: RestoreEvent, deps: RestoreConversati
 	const batches = deps.sessionReader.sideStoreBatches();
 	const onPath = pathRecords(deps.records);
 	const itemIds = batches.flatMap((batch) => batch.map((item) => item.id));
-	const { pruned, marks } = derive({ path, itemIds, records: onPath });
+	// The run's pending items are derived over too, so a compaction marks or prunes what it summarized.
+	const pendingIds = deps.conversation.current().pendingItems.map((item) => item.id);
+	const { pruned, marks } = derive({ path, itemIds: [...itemIds, ...pendingIds], records: onPath });
 	const heldIds: ReadonlySet<string> = new Set(itemIds.filter((id) => !pruned.has(id)));
 	const kept = keptBatches(batches, pruned);
 
 	if (event.kind === "compact") {
 		hydrateArchiveStore(kept, deps.store, deps.estimator);
-		const parts: RestoredParts = { kind: "compact", marks, heldIds };
+		const parts: RestoredParts = { kind: "compact", marks, heldIds, pruned };
 		deps.conversation.update((state) => restored(state, parts));
 		return;
 	}
@@ -110,7 +112,7 @@ export function restoreConversation(event: RestoreEvent, deps: RestoreConversati
 						path: latest,
 						fileTotals: fileTotals ?? foldTotals([], []),
 					}
-				: { kind: "tree", marks, heldIds, sigma, openingKey, path: latest };
+				: { kind: "tree", marks, heldIds, pruned, sigma, openingKey, path: latest };
 		return restored(state, parts);
 	});
 }

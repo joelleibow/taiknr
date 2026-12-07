@@ -51,11 +51,17 @@ export type RestoredParts =
 			kind: "tree";
 			marks: ReadonlyMap<string, Mark>;
 			heldIds: ReadonlySet<string>;
+			pruned: ReadonlySet<string>;
 			sigma: ReadonlyMap<string, number>;
 			path: RoundRecord["path"] | undefined;
 			openingKey: string | undefined;
 	  }
-	| { kind: "compact"; marks: ReadonlyMap<string, Mark>; heldIds: ReadonlySet<string> };
+	| {
+			kind: "compact";
+			marks: ReadonlyMap<string, Mark>;
+			heldIds: ReadonlySet<string>;
+			pruned: ReadonlySet<string>;
+	  };
 
 /** The one state per session, its fields grouped as §3.1 lists them. */
 export interface ConversationState {
@@ -107,6 +113,11 @@ export function emptyState(): ConversationState {
 /** The tally's entries whose item the store still holds. */
 function heldTally(tally: Readonly<Record<string, number>>, heldIds: ReadonlySet<string>): Record<string, number> {
 	return Object.fromEntries(Object.entries(tally).filter(([id]) => heldIds.has(id)));
+}
+
+/** The pending items a compaction's derivation left standing, in the order they were staged. */
+function keptPending(items: ArchivedItem[], pruned: ReadonlySet<string>): ArchivedItem[] {
+	return items.filter((item) => !pruned.has(item.id));
 }
 
 /** A round's opening key opens a round when it differs from the key already held. */
@@ -242,6 +253,7 @@ export function restored(state: ConversationState, parts: RestoredParts): Conver
 		return {
 			...state,
 			marks: parts.marks,
+			pendingItems: keptPending(state.pendingItems, parts.pruned),
 			sigma: parts.sigma,
 			openingKey: parts.openingKey,
 			turnOrdinal: parts.path?.turnOrdinal ?? 0,
@@ -252,6 +264,7 @@ export function restored(state: ConversationState, parts: RestoredParts): Conver
 	return {
 		...state,
 		marks: parts.marks,
+		pendingItems: keptPending(state.pendingItems, parts.pruned),
 		recalledTurns: heldTally(state.recalledTurns, parts.heldIds),
 		sigma: new Map(),
 	};
