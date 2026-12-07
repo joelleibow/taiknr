@@ -25,7 +25,7 @@ export function turnHeldBack(items: readonly ItemView[], recalledIds: readonly s
 /**
  * The tokens pending archive: what the next round's first request stops sending once this round's tool
  * results are stubbed, held from the first staged output until the push where the context count drops.
- * It sums output size less stub size over the pending items whose tool result is on the path and whom
+ * It sums output size less stub size over the pending items whose tool result is on the path and which
  * no compaction marked, and over the carried committed items whose latest `context_edit` before the
  * context count's anchor does not carry taiknr's stub. Every pending item passed `minCharsToArchive` at
  * staging, so it sizes nothing and tests no threshold, and none of it is in a held-back figure.
