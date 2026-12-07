@@ -176,3 +176,16 @@ test("the first compaction after taiknr is turned on hydrates", () => {
 
 	expect(test_.store.getAll().map(({ id }) => id)).toEqual(["aaaa1111"]);
 });
+
+test("a compaction marks the pending item it summarized and drops the one an earlier compaction pruned", () => {
+	const test_ = harness();
+	const { prunedId, keptId } = twoCompactionPath(test_.manager, test_.archive);
+	test_.conversation.update((state) => ({ ...state, pendingItems: [item(prunedId), item(keptId)] }));
+
+	test_.compact();
+
+	const state = test_.conversation.current();
+	expect(state.pendingItems.map(({ id }) => id)).toEqual([keptId]);
+	expect(state.marks.get(keptId)).toEqual({ turn: 0, recalledTurns: 0 });
+	expect(state.marks.has(prunedId)).toBe(false);
+});
