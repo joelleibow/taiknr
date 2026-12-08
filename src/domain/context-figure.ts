@@ -16,8 +16,9 @@ function usableWindow(window: number | null): number | undefined {
 }
 
 /**
- * The count and its percent. A null count is the compaction with no valid response anywhere, published
- * as 0 tokens and 0 percent; an unknown window leaves the percent at 0 and the count as it stands.
+ * The count and its percent. A null count is the one case with nothing behind it — no settled count, no
+ * compaction and no host estimate — published as 0 tokens and 0 percent; an unknown or unusable window
+ * leaves the percent at 0 and the count, settled or estimated, as it stands.
  */
 export function contextFigure(count: number | null, window: number | null): ContextFigure {
 	if (count === null) return { tokens: 0, percent: 0 };

@@ -62,7 +62,12 @@ export type PricingLookup =
 	| { kind: "unresolved" }
 	| { kind: "resolved"; model: ModelHandle; rates: Rates; priced: boolean };
 
-/** The context count and window pi reports, each null when pi has no settled figure. */
+/**
+ * The context count and window: `tokens` is the last valid response's settled count, or pi's estimate at
+ * the latest compaction when no valid response follows it, or the host's own count, and `null` only when
+ * none of the three exists; `window` is what the host reported, unnormalized, and `null` when it
+ * reported none.
+ */
 export interface ContextReading {
 	tokens: number | null;
 	window: number | null;
@@ -100,6 +105,7 @@ export interface FigureReadings {
 	eligibleIds: ReadonlySet<string>;
 	pathToolResultIds: ReadonlySet<string>;
 	context: ContextReading;
+	stubbedInCount: ReadonlySet<string>;
 	piTotal: PiTotal;
 }
 

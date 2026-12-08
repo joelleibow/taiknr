@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { createConversationStateHolder } from "../../src/app/extension/conversation-state-holder.js";
-import type { ArchivedToolOutput } from "../../src/domain/archived-output.js";
+import type { ArchivedItem, ArchivedToolOutput } from "../../src/domain/archived-output.js";
 import {
 	type RoundDeltas,
 	type RoundRecord,
@@ -457,4 +457,126 @@ test("a valid record on a branch a tree jump left behind counts in the totals an
 
 	expect(conversation.current().fileTotals.heldBack).toBe(500);
 	expect(conversation.current().turnOrdinal).toBe(12);
+});
+
+/** A pending item carrying just the id a case asserts on, and complete metrics. */
+function pendingItem(id: string): ArchivedItem {
+	return { ...archived(id), stubSize: 0, outputSize: 1_000, measured: false };
+}
+
+/**
+ * A path over two compactions, with three tool results: p1 before the first compaction's kept entry,
+ * p2 between the two kept boundaries, and p3 after the latest one.
+ */
+function twoCompactionPendingPath(): PathEntry[] {
+	return [
+		toolResult("p1"),
+		user("u1"),
+		compaction("c1", "u1"),
+		toolResult("p2"),
+		user("u2"),
+		toolResult("p3"),
+		compaction("c2", "u2"),
+	];
+}
+
+test("a compaction prunes p1 from the pending list and marks p2, over one derivation", () => {
+	const conversation = holderOf({
+		...emptyState(),
+		turnOrdinal: 7,
+		recalledTurns: { p2: 1 },
+		pendingItems: [pendingItem("p1"), pendingItem("p2"), pendingItem("p3")],
+	});
+
+	restoreConversation(
+		{ kind: "compact" },
+		{
+			conversation,
+			store: new InMemoryArchiveStore(),
+			records: recordsOf({}),
+			sessionReader: readerOf({ path: twoCompactionPendingPath() }),
+			estimator: ESTIMATOR,
+		},
+	);
+
+	const state = conversation.current();
+	expect(state.pendingItems.map((item) => item.id)).toEqual(["p2", "p3"]);
+	expect(state.marks.get("p2")).toEqual({ turn: 0, recalledTurns: 0 });
+	expect(state.marks.has("p3")).toBe(false);
+	// heldIds stays store-only, so no pending id reaches the store-backed tally.
+	expect(state.recalledTurns).toEqual({});
+	expect(state.turnOrdinal).toBe(7);
+});
+
+test("a tree jump prunes p1 from the pending list and marks p2 on the new path", () => {
+	const path = twoCompactionPendingPath();
+	const { summary } = summaryOf();
+	const conversation = holderOf({
+		...emptyState(),
+		turnOrdinal: 7,
+		recalledTurns: { p2: 1 },
+		pendingItems: [pendingItem("p1"), pendingItem("p2"), pendingItem("p3")],
+	});
+
+	restoreConversation(
+		{ kind: "tree", summary },
+		{
+			conversation,
+			store: new InMemoryArchiveStore(),
+			records: recordsOf({
+				pathRecords: [{ entryId: "u2", data: recordOf({}, { turnOrdinal: 4, recalledTurns: { p2: 1 } }) }],
+			}),
+			sessionReader: readerOf({ path }),
+			estimator: ESTIMATOR,
+		},
+	);
+
+	const state = conversation.current();
+	expect(state.pendingItems.map((item) => item.id)).toEqual(["p2", "p3"]);
+	expect(state.marks.get("p2")).toEqual({ turn: 4, recalledTurns: 1 });
+	expect(state.marks.has("p3")).toBe(false);
+	expect(state.recalledTurns).toEqual({});
+	expect(state.turnOrdinal).toBe(4);
+});
+
+test("a start still resets the pending list, and an empty pending list restores nothing", () => {
+	const path = twoCompactionPendingPath();
+	const { summary } = summaryOf();
+	const conversation = holderOf({
+		...emptyState(),
+		turnOrdinal: 7,
+		pendingItems: [pendingItem("p1"), pendingItem("p2")],
+	});
+
+	restoreConversation(
+		{ kind: "start", summary },
+		{
+			conversation,
+			store: new InMemoryArchiveStore(),
+			records: recordsOf({}),
+			sessionReader: readerOf({ path }),
+			estimator: ESTIMATOR,
+		},
+	);
+
+	expect(conversation.current().pendingItems).toEqual([]);
+});
+
+test("a branch with no item at all prunes and marks nothing", () => {
+	const conversation = holderOf(emptyState());
+
+	restoreConversation(
+		{ kind: "compact" },
+		{
+			conversation,
+			store: new InMemoryArchiveStore(),
+			records: recordsOf({}),
+			sessionReader: readerOf({ path: twoCompactionPendingPath() }),
+			estimator: ESTIMATOR,
+		},
+	);
+
+	const state = conversation.current();
+	expect(state.pendingItems).toEqual([]);
+	expect(state.marks.size).toBe(0);
 });

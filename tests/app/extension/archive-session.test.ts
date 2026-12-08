@@ -11,8 +11,14 @@ import {
 import {
 	type AgentSession,
 	type AgentSettledEvent,
+	buildSessionProjection,
 	CONFIG_DIR_NAME,
+	type CompactionResult,
+	calculateContextTokens,
 	type ExtensionAPI,
+	estimateTokens,
+	getLastAssistantUsage,
+	type SessionEntry,
 	type SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -508,8 +514,16 @@ test("a classifier that never answers fails open, and stubbing carries on", asyn
 /** One field report as it crossed the Jefferson bus, by the field name the registration declares. */
 type BusUpdate = { extension: string; field: string; value: unknown };
 
+/** One thing the recorder logged, in arrival order: a marker an extension fired, or one posted field. */
+type BusEvent = { kind: "update"; update: BusUpdate } | { kind: "marker"; event: string };
+
 /** What crossed the Jefferson bus, in the order it arrived. */
-type BusRecord = { registrations: unknown[]; updates: BusUpdate[]; order: string[] };
+type BusRecord = { registrations: unknown[]; updates: BusUpdate[]; order: string[]; events: BusEvent[] };
+
+/** An empty recorder, for a case that watches its own bus. */
+function newBus(): BusRecord {
+	return { registrations: [], updates: [], order: [], events: [] };
+}
 
 /** An extension loaded after taiknr that records the bus from its factory body. */
 function busListener(state: BusRecord): InlineExtension {
@@ -522,7 +536,150 @@ function busListener(state: BusRecord): InlineExtension {
 		});
 		pi.events.on("jefferson:update", (data) => {
 			state.updates.push(data as BusUpdate);
+			state.events.push({ kind: "update", update: data as BusUpdate });
 			state.order.push("update");
+		});
+	};
+}
+
+/** An extension loaded before taiknr that logs each of the four lifecycle markers it reads its log by. */
+function markerListener(state: BusRecord): InlineExtension {
+	return (pi) => {
+		const mark = (event: string): void => {
+			state.events.push({ kind: "marker", event });
+		};
+		pi.on("session_compact", () => mark("session_compact"));
+		pi.on("turn_end", () => mark("turn_end"));
+		pi.on("before_agent_start", () => mark("before_agent_start"));
+		pi.on("agent_settled", () => mark("agent_settled"));
+	};
+}
+
+/** One point on a case's log: a lifecycle marker, or one whole figure push. */
+type LogEntry = { kind: "marker"; event: string } | { kind: "push"; figures: Record<string, unknown> };
+
+/** The log as markers and whole pushes, so a case can ask what followed what. */
+function logOf(state: BusRecord): LogEntry[] {
+	const found: LogEntry[] = [];
+	let figures: Record<string, unknown> | undefined;
+	const flush = (): void => {
+		if (figures !== undefined) found.push({ kind: "push", figures });
+		figures = undefined;
+	};
+	for (const event of state.events) {
+		if (event.kind === "marker") {
+			flush();
+			found.push(event);
+			continue;
+		}
+		// A field posted twice starts a new push: every push carries each of the seventeen exactly once.
+		if (figures !== undefined && figures[event.update.field] !== undefined) flush();
+		figures = figures ?? {};
+		figures[event.update.field] = event.update.value;
+	}
+	flush();
+	return found;
+}
+
+/** Every figure push the case logged, in order: a push carrying the seventeen is a figure set, not an indicator. */
+function pushesIn(state: BusRecord): Record<string, unknown>[] {
+	return logOf(state).flatMap((entry) =>
+		entry.kind === "push" && entry.figures.contextTokens !== undefined ? [entry.figures] : [],
+	);
+}
+
+/** The figure pushes logged after the n-th marker named `event`, up to the next marker. */
+function pushesAfter(state: BusRecord, event: string, occurrence = 1): Record<string, unknown>[] {
+	const log = logOf(state);
+	const markers = log.flatMap((entry, index) => (entry.kind === "marker" && entry.event === event ? [index] : []));
+	const start = markers[occurrence - 1];
+	if (start === undefined) return [];
+	const found: Record<string, unknown>[] = [];
+	for (const entry of log.slice(start + 1)) {
+		if (entry.kind === "marker") break;
+		if (entry.figures.contextTokens !== undefined) found.push(entry.figures);
+	}
+	return found;
+}
+
+/** The first push logged after the n-th marker named `event`. */
+function pushAfter(state: BusRecord, event: string, occurrence = 1): Record<string, unknown> | undefined {
+	return pushesAfter(state, event, occurrence)[0];
+}
+
+/** The last figure push logged before the first marker named `event`. */
+function pushBefore(state: BusRecord, event: string): Record<string, unknown> | undefined {
+	const log = logOf(state);
+	const start = log.findIndex((entry) => entry.kind === "marker" && entry.event === event);
+	if (start < 0) return undefined;
+	const before = log
+		.slice(0, start)
+		.flatMap((entry) => (entry.kind === "push" && entry.figures.contextTokens !== undefined ? [entry.figures] : []));
+	return before.at(-1);
+}
+
+/** The first figure push logged after the first marker named `event` that follows the marker `after`. */
+function pushAfterMarker(state: BusRecord, event: string, after: string): Record<string, unknown> | undefined {
+	const log = logOf(state);
+	const start = log.findIndex((entry) => entry.kind === "marker" && entry.event === after);
+	const found = log.findIndex((entry, index) => index > start && entry.kind === "marker" && entry.event === event);
+	if (start < 0 || found < 0) return undefined;
+	const push = log.slice(found + 1).find((entry) => entry.kind === "push" && entry.figures.contextTokens !== undefined);
+	return push?.kind === "push" ? push.figures : undefined;
+}
+
+/** The last figure push the case logged. */
+function lastPush(state: BusRecord): Record<string, unknown> | undefined {
+	return pushesIn(state).at(-1);
+}
+
+/** The compaction results pi reported, one per real cut: a no-op cut carries no result. */
+function watchCompactions(session: AgentSession): CompactionResult[] {
+	const results: CompactionResult[] = [];
+	session.subscribe((event) => {
+		if (event.type === "compaction_end" && event.result !== undefined) results.push(event.result);
+	});
+	return results;
+}
+
+/** pi's own post-compaction estimate at a compaction entry: the oracle for this file, no `src/` import. */
+function piEstimateAt(branch: SessionEntry[], compactionId: string): number {
+	const messages = buildSessionProjection(branch, compactionId).messages;
+	return messages.reduce((sum: number, message) => sum + estimateTokens(message), 0);
+}
+
+/** pi's own settled count of the branch's last valid response, or undefined when there is none. */
+function piCount(branch: SessionEntry[]): number | undefined {
+	const usage = getLastAssistantUsage(branch);
+	return usage === undefined ? undefined : calculateContextTokens(usage);
+}
+
+/** A branch entry's position, the index space a compaction's kept boundary is compared in. */
+function positionOf(branch: readonly SessionEntry[], id: string | null): number {
+	return id === null ? branch.length : branch.findIndex((entry) => entry.id === id);
+}
+
+/** The branch's compaction entries, in branch order. */
+function compactionsOf(branch: readonly SessionEntry[]): { id: string; firstKeptEntryId: string }[] {
+	return branch.flatMap((entry) =>
+		entry.type === "compaction" ? [{ id: entry.id, firstKeptEntryId: entry.firstKeptEntryId }] : [],
+	);
+}
+
+/** An extension that proposes a compaction entry at the settlement boundary, a boundary-proposed cut. */
+function boundaryCompactor(): InlineExtension {
+	return (pi) => {
+		pi.on("agent_before_settle", (event, ctx) => {
+			const lastAssistant = ctx.sessionManager
+				.getBranch()
+				.findLast((entry) => entry.type === "message" && entry.message.role === "assistant");
+			if (lastAssistant === undefined) return;
+			return {
+				entries: [
+					...event.entries,
+					{ type: "compaction" as const, summary: "boundary summary", firstKeptEntryId: lastAssistant.id },
+				],
+			};
 		});
 	};
 }
@@ -556,14 +713,23 @@ function discardingCompetitor(): InlineExtension {
 
 /** The one bus session a case watches: its recorder, and the harness that ran it. */
 function busSession(
-	options: { afterTaiknr?: InlineExtension[]; settings?: Parameters<typeof SettingsManager.inMemory>[0] } = {},
+	options: {
+		afterTaiknr?: InlineExtension[];
+		beforeTaiknr?: InlineExtension[];
+		settings?: Parameters<typeof SettingsManager.inMemory>[0];
+	} = {},
 ) {
-	const bus: BusRecord = { registrations: [], updates: [], order: [] };
+	const bus = newBus();
 	return {
 		bus,
 		session: sessionHarness(
 			{ workDirectory, agentDirectory },
-			{ ...options, afterTaiknr: [...(options.afterTaiknr ?? []), busListener(bus)] },
+			{
+				...options,
+				// The marker extension loads before taiknr, so a `session_compact` marker precedes taiknr's push.
+				beforeTaiknr: [...(options.beforeTaiknr ?? []), markerListener(bus)],
+				afterTaiknr: [...(options.afterTaiknr ?? []), busListener(bus)],
+			},
 		),
 	};
 }
@@ -653,7 +819,7 @@ test("a compaction after a discarded boundary re-posts the archive as the branch
 });
 
 test("a recall turn re-posts the decision indicator, running with its ids and then idle", async () => {
-	const bus: BusRecord = { registrations: [], updates: [], order: [] };
+	const bus = newBus();
 	const probe: RecallProbe = { before: [], after: [] };
 	const { errors, faux, session } = await sessionHarness(
 		{ workDirectory, agentDirectory },
@@ -681,7 +847,7 @@ test("a recall turn re-posts the decision indicator, running with its ids and th
 
 test("with the instruments switch off nothing crosses the bus, and recall still runs", async () => {
 	writeClassifierAgentConfig(agentDirectory, { jeffersonInstruments: false });
-	const bus: BusRecord = { registrations: [], updates: [], order: [] };
+	const bus = newBus();
 	const probe: RecallProbe = { before: [], after: [] };
 	const { errors, faux, session } = await sessionHarness(
 		{ workDirectory, agentDirectory },
@@ -705,7 +871,7 @@ test("with the instruments switch off nothing crosses the bus, and recall still 
 
 test("the same flow with the switch on publishes the registration and the recall ids", async () => {
 	writeClassifierAgentConfig(agentDirectory, { jeffersonInstruments: true });
-	const bus: BusRecord = { registrations: [], updates: [], order: [] };
+	const bus = newBus();
 	const probe: RecallProbe = { before: [], after: [] };
 	const { errors, faux, session } = await sessionHarness(
 		{ workDirectory, agentDirectory },
@@ -725,4 +891,223 @@ test("the same flow with the switch on publishes the registration and the recall
 	expect(guard.requests.length).toBeGreaterThan(calls);
 	expect(bus.registrations).toHaveLength(1);
 	expect(postedValues(bus, "recallIds").some((value) => Number(value) > 0)).toBe(true);
+});
+
+// --- the context figure across a compaction ---------------------------------------------------------
+
+test("a manual compaction after a settlement pushes pi's estimate, then holds it until the reply", async () => {
+	const { bus, session } = busSession({ settings: { compaction: { enabled: false, keepRecentTokens: 0 } } });
+	const { errors, faux, session: agent } = await session;
+	const compactions = watchCompactions(agent);
+	queueToolRun(faux);
+
+	await agent.prompt("run it");
+
+	expect(errors).toEqual([]);
+	const [[output]] = readArchiveBatchesFromBranch(agent.sessionManager.getBranch());
+	const stored = output === undefined ? undefined : asArchivedItem(output);
+	if (stored === undefined) throw new Error("expected the settled run's item in the side store");
+	const held = stored.outputSize - stored.stubSize;
+	expect(held).toBeGreaterThan(0);
+	expect(lastPush(bus)?.pendingArchive).toBe(held);
+
+	faux.setResponses([
+		fauxAssistantMessage([fauxText("history summary")], { stopReason: "stop" }),
+		fauxAssistantMessage([fauxText("turn prefix summary")], { stopReason: "stop" }),
+	]);
+	const result = await agent.compact();
+
+	// The precondition this fixture depends on: pi reported its own estimate for the cut it made.
+	expect(typeof result.estimatedTokensAfter).toBe("number");
+	expect(compactions).toHaveLength(1);
+	const pushed = pushAfter(bus, "session_compact");
+	expect(pushed?.contextTokens).toBe(result.estimatedTokensAfter);
+	// The item's stub edit sits before the compaction, so nothing is left to drop from the figure.
+	expect(pushed?.pendingArchive).toBe(0);
+
+	// The next request's push holds the estimate: no valid reply has landed yet.
+	const before = pushesIn(bus).length;
+	faux.setResponses([fauxAssistantMessage([fauxText("done 2")], { stopReason: "stop" })]);
+	await agent.prompt("one more");
+
+	const after = pushesIn(bus).slice(before);
+	expect(after.length).toBeGreaterThan(0);
+	expect(after[0]?.contextTokens).toBe(result.estimatedTokensAfter);
+	// The reply's own settled count is what the last push carries.
+	expect(lastPush(bus)?.contextTokens).toBe(piCount(agent.sessionManager.getBranch()));
+});
+
+test("a threshold compaction mid-run pushes pi's estimate and keeps the output it left in place", async () => {
+	const { bus, session } = busSession({
+		settings: { compaction: { enabled: true, reserveTokens: 126_000, keepRecentTokens: 0 } },
+	});
+	const { errors, faux, session: agent } = await session;
+	const results = watchCompactions(agent);
+
+	faux.setResponses([
+		fauxAssistantMessage([fauxToolCall("big_out", {}, { id: "call-1" })], { stopReason: "toolUse" }),
+		fauxAssistantMessage([fauxText("turn prefix summary")], { stopReason: "stop" }),
+		fauxAssistantMessage([fauxText("done")], { stopReason: "stop" }),
+	]);
+	await agent.prompt("run it");
+
+	expect(errors).toEqual([]);
+	// The preconditions this fixture depends on: one cut, keeping the run's tool result after its boundary.
+	const branch = agent.sessionManager.getBranch();
+	const compactions = compactionsOf(branch);
+	expect(compactions).toHaveLength(1);
+	expect(results).toHaveLength(1);
+	const firstKept = compactions[0]?.firstKeptEntryId ?? null;
+	expect(positionOf(branch, firstKept)).toBeLessThan(positionOf(branch, latestToolResultEntryId(agent)));
+	const estimate = results[0]?.estimatedTokensAfter;
+	expect(typeof estimate).toBe("number");
+
+	// The compaction's own push carries pi's estimate, and the next request's push holds it.
+	const [, requestPush] = pushesAfter(bus, "session_compact");
+	expect(pushAfter(bus, "session_compact")?.contextTokens).toBe(estimate);
+	expect(requestPush?.contextTokens).toBe(estimate);
+	// The reply's own settled count replaces it at that reply's turn_end push.
+	expect(pushAfterMarker(bus, "turn_end", "session_compact")?.contextTokens).toBe(piCount(branch));
+
+	// The output this compaction kept still counts, at every push from before the cut onward.
+	const beforeCut = pushBefore(bus, "session_compact")?.pendingArchive;
+	expect(Number(beforeCut)).toBeGreaterThan(0);
+	expect(pushAfter(bus, "session_compact")?.pendingArchive).toBe(beforeCut);
+	expect(pushAfterMarker(bus, "turn_end", "session_compact")?.pendingArchive).toBe(beforeCut);
+	expect(lastPush(bus)?.pendingArchive).toBe(beforeCut);
+});
+
+test("a pre-settle compaction that summarizes a pending output drops it from the figure and commits it", async () => {
+	const { bus, session } = busSession({
+		settings: { compaction: { enabled: true, reserveTokens: 123_000, keepRecentTokens: 0 } },
+	});
+	const { errors, faux, session: agent } = await session;
+	const results = watchCompactions(agent);
+
+	faux.setResponses([
+		fauxAssistantMessage([fauxToolCall("big_out", {}, { id: "call-1" })], { stopReason: "toolUse" }),
+		fauxAssistantMessage([fauxText("z".repeat(40_000))], { stopReason: "stop" }),
+		fauxAssistantMessage([fauxText("history summary")], { stopReason: "stop" }),
+		fauxAssistantMessage([fauxText("spare")], { stopReason: "stop" }),
+	]);
+	await agent.prompt("run it");
+
+	expect(errors).toEqual([]);
+	// The preconditions this fixture depends on: one cut, and it summarized the run's own tool result.
+	const branch = agent.sessionManager.getBranch();
+	const compactions = compactionsOf(branch);
+	expect(compactions).toHaveLength(1);
+	expect(results).toHaveLength(1);
+	const toolResultId = latestToolResultEntryId(agent);
+	const firstKept = compactions[0]?.firstKeptEntryId ?? null;
+	expect(positionOf(branch, toolResultId)).toBeLessThan(positionOf(branch, firstKept));
+	expect(typeof results[0]?.estimatedTokensAfter).toBe("number");
+
+	// The count resets to pi's estimate at the cut, and the summarized output stops counting there.
+	expect(pushAfter(bus, "session_compact")?.contextTokens).toBe(results[0]?.estimatedTokensAfter);
+	expect(pushAfter(bus, "session_compact")?.pendingArchive).toBe(0);
+	expect(lastPush(bus)?.pendingArchive).toBe(0);
+
+	// The item still commits: it was summarized, not dropped.
+	expect(sideStoreBatches(agent).map((batch) => batch.map(({ id }) => id))).toEqual([[toolResultId]]);
+});
+
+test("two compactions before settlement drop the figure to nothing and commit only what survived", async () => {
+	const { bus, session } = busSession({
+		settings: { compaction: { enabled: true, reserveTokens: 124_500, keepRecentTokens: 0 } },
+	});
+	const { errors, faux, session: agent } = await session;
+	const results = watchCompactions(agent);
+
+	faux.setResponses([
+		fauxAssistantMessage([fauxToolCall("big_out", {}, { id: "call-1" })], { stopReason: "toolUse" }),
+		fauxAssistantMessage([fauxText("w".repeat(8_000)), fauxToolCall("big_out", {}, { id: "call-2" })], {
+			stopReason: "toolUse",
+		}),
+		fauxAssistantMessage([fauxText("first summary")], { stopReason: "stop" }),
+		// A factory, not a prebuilt message: pi stamps a prebuilt reply when it is built and then skips a
+		// reply stamped at or before the latest compaction, so the second cut would never fire.
+		async () => {
+			await new Promise((resolve) => setTimeout(resolve, 10));
+			return fauxAssistantMessage([fauxText("q".repeat(40_000))], { stopReason: "stop" });
+		},
+		fauxAssistantMessage([fauxText("second summary")], { stopReason: "stop" }),
+		fauxAssistantMessage([fauxText("spare")], { stopReason: "stop" }),
+	]);
+	await agent.prompt("run it");
+
+	expect(errors).toEqual([]);
+	const branch = agent.sessionManager.getBranch();
+	const compactions = compactionsOf(branch);
+	const toolResults = branch.flatMap((entry) =>
+		entry.type === "message" && entry.message.role === "toolResult" ? [entry.id] : [],
+	);
+	// The preconditions this fixture depends on: two cuts, and each tool result's position against them.
+	expect(compactions).toHaveLength(2);
+	expect(results).toHaveLength(2);
+	expect(toolResults).toHaveLength(2);
+	const [firstResult, secondResult] = toolResults;
+	expect(positionOf(branch, firstResult)).toBeLessThan(positionOf(branch, compactions[0]?.firstKeptEntryId ?? null));
+	expect(positionOf(branch, compactions[0]?.firstKeptEntryId ?? null)).toBeLessThan(positionOf(branch, secondResult));
+	expect(positionOf(branch, secondResult)).toBeLessThan(positionOf(branch, compactions[1]?.firstKeptEntryId ?? null));
+
+	// Each cut's own push carries its own estimate.
+	expect(pushAfter(bus, "session_compact", 1)?.contextTokens).toBe(results[0]?.estimatedTokensAfter);
+	expect(pushAfter(bus, "session_compact", 2)?.contextTokens).toBe(results[1]?.estimatedTokensAfter);
+
+	// The first cut dropped exactly one of the two staged outputs, and the second dropped the other.
+	const afterFirst = Number(pushAfter(bus, "turn_end", 1)?.pendingArchive);
+	const afterSecond = Number(pushAfter(bus, "turn_end", 2)?.pendingArchive);
+	expect(afterSecond).toBeGreaterThan(afterFirst);
+	expect(pushAfter(bus, "session_compact", 1)?.pendingArchive).toBe(afterSecond - afterFirst);
+	expect(pushAfter(bus, "session_compact", 2)?.pendingArchive).toBe(0);
+	expect(lastPush(bus)?.pendingArchive).toBe(0);
+
+	// Only the output the second cut kept was still pending when the run settled.
+	expect(sideStoreBatches(agent).flatMap((batch) => batch.map(({ id }) => id))).toEqual([secondResult]);
+});
+
+test("a compaction another extension proposes at the boundary still moves the context figure", async () => {
+	const { bus, session } = busSession({ afterTaiknr: [boundaryCompactor()] });
+	const { errors, faux, session: agent } = await session;
+	queueToolRun(faux);
+
+	await agent.prompt("run it");
+
+	expect(errors).toEqual([]);
+	const branch = agent.sessionManager.getBranch();
+	const compactions = compactionsOf(branch);
+	expect(compactions).toHaveLength(1);
+	// No `session_compact` ever fired: the entry was proposed at the boundary, not cut by pi.
+	expect(logOf(bus).some((entry) => entry.kind === "marker" && entry.event === "session_compact")).toBe(false);
+
+	const settled = pushAfter(bus, "agent_settled");
+	expect(settled?.contextTokens).toBe(piEstimateAt(branch, compactions[0].id));
+	// taiknr's own stub edit was among the drafts the compaction followed, so nothing is left to drop.
+	expect(settled?.pendingArchive).toBe(0);
+});
+
+test("a compaction proposed before taiknr's drafts counts the just-committed item until a reply", async () => {
+	const { bus, session } = busSession({ beforeTaiknr: [boundaryCompactor()] });
+	const { errors, faux, session: agent } = await session;
+	queueToolRun(faux);
+
+	await agent.prompt("run it");
+
+	expect(errors).toEqual([]);
+	const branch = agent.sessionManager.getBranch();
+	const compactions = compactionsOf(branch);
+	expect(compactions).toHaveLength(1);
+	const settled = pushAfter(bus, "agent_settled");
+	expect(settled?.contextTokens).toBe(piEstimateAt(branch, compactions[0].id));
+	// The known limit: the compaction landed before the stub edit, so the item counts until a reply.
+	expect(Number(settled?.pendingArchive)).toBeGreaterThan(0);
+
+	const before = pushesIn(bus).length;
+	faux.setResponses([fauxAssistantMessage([fauxText("done 2")], { stopReason: "stop" })]);
+	await agent.prompt("one more");
+
+	expect(errors).toEqual([]);
+	expect(pushesIn(bus).length).toBeGreaterThan(before);
+	expect(lastPush(bus)?.pendingArchive).toBe(0);
 });

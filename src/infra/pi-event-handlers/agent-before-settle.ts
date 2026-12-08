@@ -33,7 +33,9 @@ export function registerAgentBeforeSettleHandler(
 		const settledIds = new Set([...committable, ...dropped].map((item) => item.id));
 		if (batch.length > 0) commitArchivedBatch(batch, deps.store);
 		deps.conversation.update((current) => removePending(current, settledIds));
-		for (const id of settledIds) deps.originalContentByEntryId.delete(id);
+		// A settlement settles or drops every pending item, so the whole map goes: an id a restore pruned
+		// is released here too, and settlement stays the map's one release point.
+		deps.originalContentByEntryId.clear();
 
 		// 4. Nothing to commit proposes nothing; another extension's drafts keep their place.
 		if (batch.length === 0) return;

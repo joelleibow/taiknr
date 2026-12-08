@@ -253,3 +253,25 @@ test("nothing settles while taiknr is off, and settlement resumes when it is on"
 
 	expect(test_.store.getAll().map(({ id }) => id)).toEqual([firstId, secondId]);
 });
+
+test("a recorded content for an id the restore already pruned is released at settlement too", () => {
+	const test_ = harness();
+	const settledId = test_.stage();
+	// A restore pruned the item out of the pending list and left the content its id recorded.
+	test_.deps.originalContentByEntryId.set("pruned-entry", [{ type: "text", text: "out" }]);
+	expect(test_.deps.originalContentByEntryId.size).toBe(2);
+
+	test_.settle();
+
+	expect(test_.deps.originalContentByEntryId.size).toBe(0);
+	expect(test_.store.getAll().map(({ id }) => id)).toEqual([settledId]);
+});
+
+test("a settlement with nothing pending still releases a recorded content the restore pruned", () => {
+	const test_ = harness();
+	test_.deps.originalContentByEntryId.set("pruned-entry", [{ type: "text", text: "out" }]);
+
+	test_.settle();
+
+	expect(test_.deps.originalContentByEntryId.size).toBe(0);
+});

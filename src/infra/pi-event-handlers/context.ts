@@ -3,7 +3,6 @@ import {
 	DEFAULT_COMPACTION_SETTINGS,
 	type ExtensionAPI,
 	type ExtensionContext,
-	estimateTokens,
 } from "@earendil-works/pi-coding-agent";
 import type { SessionConfig } from "../../config/session-config.js";
 import { formatRecalledContext } from "../../domain/recall.js";
@@ -24,6 +23,7 @@ import {
 	extractLatestUserPrompt,
 	newestAssistantEntryId,
 } from "../adapters/pi-context-adapter.js";
+import { estimateMessagesTokens } from "../adapters/pi-context-usage-adapter.js";
 import { createPiJevScorerAdapter } from "../adapters/pi-jev-scorer-adapter.js";
 import { createOncePerSessionNotifier } from "../adapters/pi-notifier-adapter.js";
 
@@ -100,7 +100,7 @@ export function registerContextHandler(
 		}
 
 		const reserve = resolveReserveTokens(pi.getSettings().compaction, ctx.model);
-		const estimate = event.messages.reduce((total, message) => total + estimateTokens(message), 0);
+		const estimate = estimateMessagesTokens(event.messages);
 		// Pi's chars-per-token ratio, inverted, so the block's budget stays in the units recall measures.
 		const budgetCharacters = 4 * (window - reserve - estimate);
 		if (budgetCharacters <= 0) {

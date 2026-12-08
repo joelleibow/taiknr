@@ -7,7 +7,10 @@ import type { PathEntry } from "./path-entry.js";
  * module names no host type.
  */
 
-/** The path, the item ids the store holds and the path's valid round records in path order. */
+/**
+ * The path, the item ids the store holds — the archive's plus the run's pending items — and the path's
+ * valid round records in path order.
+ */
 interface DerivationInput {
 	path: readonly PathEntry[];
 	itemIds: readonly string[];

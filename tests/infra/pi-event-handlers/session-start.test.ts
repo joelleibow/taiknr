@@ -10,6 +10,7 @@ import {
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { createConversationStateHolder } from "../../../src/app/extension/conversation-state-holder.js";
 import { createConversationSummaryState } from "../../../src/app/extension/conversation-summary-state.js";
+import { createGatedPi } from "../../../src/app/extension/handler-gate.js";
 import {
 	createSessionConfig,
 	type SessionConfig,
@@ -29,6 +30,7 @@ import {
 	TAIKNR_SIDE_STORE_TYPE,
 } from "../../../src/infra/adapters/pi-archive-adapter.js";
 import { createPiSizeEstimatorAdapter } from "../../../src/infra/adapters/pi-size-estimator-adapter.js";
+import { registerSessionCompactHandler } from "../../../src/infra/pi-event-handlers/session-compact.js";
 import { registerSessionStartHandler } from "../../../src/infra/pi-event-handlers/session-start.js";
 import { createContextStub, createFakePi } from "../../support/fake-pi.js";
 import { twoCompactionPath } from "../../support/two-compaction-path.js";
@@ -515,4 +517,51 @@ test("a new-type item whose metrics are invalid loads as an old item, sized from
 		measured: true,
 		stubbedAtTurn: 3,
 	});
+});
+
+test("a pending item the live compaction marked carries the same mark when the session is resumed", () => {
+	// One branch, one store and one state holder across the live compaction and the resume (D5).
+	const manager = SessionManager.inMemory();
+	const store = new InMemoryArchiveStore();
+	const conversation = createConversationStateHolder();
+	const session = createSessionConfig();
+	session.assign({ status: "ready", config: DEFAULT_TAIKNR_CONFIG });
+
+	const live = createFakePi();
+	registerSessionCompactHandler(createGatedPi(live.pi, session), store, conversation);
+
+	// (1) The item's tool result sits before the compaction's kept boundary, and the item is pending.
+	const archivedId = manager.appendMessage(toolResultMessage("call-1", [{ type: "text", text: "out" }]));
+	const prompt = manager.appendMessage({ role: "user", content: "go", timestamp: 0 });
+	conversation.update((state) => ({ ...state, pendingItems: [item(archivedId)] }));
+	manager.appendCompaction("history summary", prompt, 100);
+	live.registered[0].handler(
+		{
+			type: "session_compact",
+			compactionEntry: manager.getBranch().findLast(({ type }) => type === "compaction"),
+			fromExtension: false,
+			reason: "manual",
+			willRetry: false,
+		},
+		createContextStub({ cwd: "/tmp", trusted: false, branch: manager.getBranch() }),
+	);
+
+	const liveMark = conversation.current().marks.get(archivedId);
+	expect(liveMark).toBeDefined();
+	expect(liveMark).toEqual({ turn: 0, recalledTurns: 0 });
+
+	// (2) The settlement's batch and its stub edit land on that same branch.
+	manager.appendCustomEntry(TAIKNR_ARCHIVE_BATCH_TYPE, [persistedItem(archivedId)]);
+	manager.appendContextEdit(archivedId, { content: [{ type: "text", text: `[archived ${archivedId}]` }] });
+
+	// (3) A fresh start over that branch restores the same mark, and the item stays recallable.
+	const resumed = createFakePi();
+	registerSessionStartHandler(resumed.pi, store, session, conversation, createConversationSummaryState());
+	resumed.registered[0].handler(
+		{ type: "session_start", reason: "startup" },
+		createContextStub({ cwd: "/tmp", trusted: false, branch: manager.getBranch() }),
+	);
+
+	expect(conversation.current().marks.get(archivedId)).toEqual(liveMark);
+	expect(readEligibleArchivedIds(manager.getBranch()).has(archivedId)).toBe(true);
 });

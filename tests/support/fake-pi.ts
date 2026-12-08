@@ -1,9 +1,4 @@
-import type {
-	ContextWithSystemEvent,
-	ExtensionAPI,
-	ExtensionContext,
-	SessionEntry,
-} from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 
 export interface RegisteredHandler {
 	event: string;
@@ -103,12 +98,12 @@ export function createContextStub(options: {
 	/** Either a stub or a real `ModelRegistry`, passed through as given. */
 	modelRegistry?: unknown;
 	notify?: (message: string, type?: string) => void;
-	/** What the persisted projection projects to; omitted means it projects to nothing. */
-	projectionMessages?: ContextWithSystemEvent["messages"];
 	/**
 	 * Every host read an instrument reading makes throws: `model` as a getter, `getContextUsage`,
-	 * `buildSessionProjection`, `getBranch` and `getEntries`. `getLeafId` does not throw, because the
-	 * records adapter reads it at every settled run. The one home of the switch-off fixture (AGENTS.md).
+	 * `getBranch` and `getEntries`. `getLeafId` does not throw, because the records adapter reads it at
+	 * every settled run. The one home of the switch-off fixture (AGENTS.md). The projection a compaction
+	 * anchor needs is pi's free function over the branch a case hands `readContextUsage`, so no
+	 * `sessionManager` projection is stubbed here: the host's own takes no arguments and is never called.
 	 */
 	hostReadsThrow?: true;
 }): ExtensionContext {
@@ -124,8 +119,6 @@ export function createContextStub(options: {
 			getBranch: () => (hostReadsThrow === true ? unavailable() : branch),
 			getEntries: () => (hostReadsThrow === true ? unavailable() : (options.entries ?? branch)),
 			getLeafId: () => leafIdOf(branch),
-			buildSessionProjection: () =>
-				hostReadsThrow === true ? unavailable() : { messages: options.projectionMessages ?? [] },
 		},
 		getContextUsage: () =>
 			hostReadsThrow === true

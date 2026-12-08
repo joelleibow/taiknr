@@ -331,6 +331,7 @@ test("a tree's restore keeps the file totals and the accrual and empties the pre
 		kind: "tree",
 		marks: new Map([["a1", { turn: 2, recalledTurns: 1 }]]),
 		heldIds: new Set(["a1"]),
+		pruned: new Set(),
 		sigma: new Map([["anthropic\u0000opus-5", 1_500]]),
 		path: { turnOrdinal: 9, recalledTurns: { a1: 1 } },
 		openingKey: "p9",
@@ -353,7 +354,12 @@ test("a compact's restore keeps the previous request and empties the σ map", ()
 		sigma: new Map([["anthropic\u0000opus-5", 1_500]]),
 	});
 	const marks: ReadonlyMap<string, Mark> = new Map([["a1", { turn: 4, recalledTurns: 2 }]]);
-	const after = restored(before, { kind: "compact", marks, heldIds: new Set(["a1"]) });
+	const after = restored(before, {
+		kind: "compact",
+		marks,
+		heldIds: new Set(["a1"]),
+		pruned: new Set(),
+	});
 
 	expect(after.previousRequest).toEqual(previous());
 	expect(after.sigma.size).toBe(0);
@@ -387,6 +393,7 @@ test("a tree's restore applied twice leaves the state identical", () => {
 		kind: "tree",
 		marks: new Map(),
 		heldIds: new Set(["a1"]),
+		pruned: new Set(),
 		sigma: new Map(),
 		path: { turnOrdinal: 9, recalledTurns: { a1: 1 } },
 		openingKey: "p9",
@@ -395,4 +402,52 @@ test("a tree's restore applied twice leaves the state identical", () => {
 
 	expect(restored(once, parts)).toEqual(once);
 	expect(once.round.heldBack).toBe(60);
+});
+
+test("a compact's restore drops the pending items the derivation prunes and keeps the rest", () => {
+	const before = state({
+		turnOrdinal: 4,
+		openingKey: "p1",
+		pendingItems: [item({ id: "p1" }), item({ id: "p3" })],
+		previousRequest: previous(),
+	});
+	const marks: ReadonlyMap<string, Mark> = new Map([["p1", { turn: 4, recalledTurns: 0 }]]);
+
+	const after = restored(before, {
+		kind: "compact",
+		marks,
+		heldIds: new Set(["p1"]),
+		pruned: new Set(["p1", "never-staged"]),
+	});
+
+	expect(after.pendingItems.map(({ id }) => id)).toEqual(["p3"]);
+	expect(after.marks).toEqual(marks);
+	expect(after.turnOrdinal).toBe(4);
+	expect(after.openingKey).toBe("p1");
+	expect(after.previousRequest).toEqual(previous());
+});
+
+test("a tree's restore drops the pending items the new path prunes and restores its own path state", () => {
+	const before = state({
+		turnOrdinal: 4,
+		pendingItems: [item({ id: "p1" }), item({ id: "p3" })],
+		previousRequest: previous(),
+	});
+	const marks: ReadonlyMap<string, Mark> = new Map([["p3", { turn: 2, recalledTurns: 0 }]]);
+
+	const after = restored(before, {
+		kind: "tree",
+		marks,
+		heldIds: new Set(),
+		pruned: new Set(["p1"]),
+		sigma: new Map(),
+		path: { turnOrdinal: 9, recalledTurns: {} },
+		openingKey: "p9",
+	});
+
+	expect(after.pendingItems.map(({ id }) => id)).toEqual(["p3"]);
+	expect(after.marks).toEqual(marks);
+	expect(after.previousRequest).toBeUndefined();
+	expect(after.turnOrdinal).toBe(9);
+	expect(after.openingKey).toBe("p9");
 });

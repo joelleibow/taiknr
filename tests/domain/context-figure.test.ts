@@ -9,17 +9,23 @@ test("CF2 with no settled count and no compaction, the figure is pi's estimate",
 	expect(contextFigure(11_399, 200_000)).toEqual({ tokens: 11_399, percent: 5.6995 });
 });
 
-test("CF3 a compaction with no valid response anywhere is 0 tokens and 0 percent", () => {
+test("CF3 no settled count, no compaction and no host estimate is 0 tokens and 0 percent", () => {
 	expect(contextFigure(null, 200_000)).toEqual({ tokens: 0, percent: 0 });
 });
 
-test("CF3 a compaction with no valid response and no window is 0 tokens and 0 percent", () => {
+test("CF3 no settled count, no compaction, no host estimate and no window is 0 tokens and 0 percent", () => {
 	expect(contextFigure(null, null)).toEqual({ tokens: 0, percent: 0 });
 });
 
 test("CF4 an unknown window leaves the percent at 0 and the count as it stands", () => {
 	expect(contextFigure(15_000, null)).toEqual({ tokens: 15_000, percent: 0 });
 	expect(contextFigure(15_000, 0)).toEqual({ tokens: 15_000, percent: 0 });
+});
+
+test("CF4 an estimated count beside an unusable window keeps the count and reads 0 percent", () => {
+	const unusable = [null, 0, -1, Number.NaN, Number.POSITIVE_INFINITY];
+
+	expect(unusable.map((window) => contextFigure(13, window))).toEqual(unusable.map(() => ({ tokens: 13, percent: 0 })));
 });
 
 test("CF4 a count of 0 is a number, never absent", () => {
