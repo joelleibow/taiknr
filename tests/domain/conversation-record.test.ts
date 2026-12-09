@@ -4,15 +4,19 @@ import {
 	addSummaryFacts,
 	type FileTotals,
 	foldTotals,
+	isValidPreviousRequestEntry,
 	isValidRoundRecord,
 	isValidSummaryEntry,
+	previousRequestEntryOf,
 	type RoundDeltas,
 	type RoundRecord,
 	type SummaryEntry,
+	TAIKNR_PREVIOUS_REQUEST_TYPE,
 	TAIKNR_ROUND_RECORD_TYPE,
 	TAIKNR_SUMMARY_ENTRY_TYPE,
 } from "../../src/domain/conversation-record.js";
-import type { UnreportedCall } from "../../src/domain/request-facts.js";
+import type { PreviousRequest, UnreportedCall } from "../../src/domain/request-facts.js";
+import type { Usage } from "../../src/domain/usage.js";
 
 /** §3.3's literal example, whose JSON fixes the round record's shape. */
 const RECORD_JSON = {
@@ -56,6 +60,29 @@ function record(
 /** An unreported call. */
 function call(sentSize = 2_000, kind: UnreportedCall["kind"] = "classifier"): UnreportedCall {
 	return { sentSize, provider: "openrouter", model: "typesafe/jev-1.14", kind };
+}
+
+/** A usage whose counts a case overrides only where it cares. */
+function usage(overrides: Partial<Usage> = {}): Usage {
+	return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costTotal: 0, ...overrides };
+}
+
+/** The previous request as the state keeps it. */
+function previous(overrides: Partial<PreviousRequest> = {}): PreviousRequest {
+	return {
+		entryId: "r2",
+		provider: "anthropic",
+		model: "claude-opus-5-5",
+		timestampMs: 1_000,
+		usage: usage({ cacheRead: 1_000 }),
+		valid: true,
+		heldBack: 1_480,
+		blockState: "cached",
+		recalledIds: ["a1"],
+		thinkingLevel: "off",
+		sigma: 1_500,
+		...overrides,
+	};
 }
 
 /** A summary entry carrying a reported cost. */
@@ -225,4 +252,47 @@ test("G4 addDeltas leaves the cancelled count out and addSummaryFacts keeps it",
 test("G4 the two keys are the two custom types", () => {
 	expect(TAIKNR_ROUND_RECORD_TYPE).toBe("taiknr-round-record");
 	expect(TAIKNR_SUMMARY_ENTRY_TYPE).toBe("taiknr-summary-entry");
+});
+
+test("A17 the predecessor entry is the previous request's four frozen keys, and nothing else", () => {
+	expect(TAIKNR_PREVIOUS_REQUEST_TYPE).toBe("taiknr-previous-request");
+	expect(previousRequestEntryOf(previous())).toStrictEqual({
+		assistantEntryId: "r2",
+		recalledIds: ["a1"],
+		blockState: "cached",
+		heldBack: 1_480,
+	});
+	expect("version" in (previousRequestEntryOf(previous()) ?? {})).toBe(false);
+	expect(previousRequestEntryOf(undefined)).toBeUndefined();
+});
+
+test("A18 a predecessor entry is valid on its four fields, whatever else it carries", () => {
+	const entry = { assistantEntryId: "r2", recalledIds: ["a1"], blockState: "cached", heldBack: 1_480 };
+
+	expect(isValidPreviousRequestEntry(entry)).toBe(true);
+	expect(isValidPreviousRequestEntry({ ...entry, blockState: "uncached" })).toBe(true);
+	expect(isValidPreviousRequestEntry({ ...entry, blockState: null })).toBe(true);
+	expect(isValidPreviousRequestEntry({ ...entry, heldBack: -20 })).toBe(true);
+	expect(isValidPreviousRequestEntry({ ...entry, heldBack: 1_480.5 })).toBe(true);
+	expect(isValidPreviousRequestEntry({ ...entry, recalledIds: [] })).toBe(true);
+	// ADR 0004/0013: an entry is read, never rewritten, so a property this version does not know is one
+	// it tolerates.
+	expect(isValidPreviousRequestEntry({ ...entry, version: 2 })).toBe(true);
+});
+
+test("A18 a predecessor entry with a missing, mistyped or unplaceable field is refused whole", () => {
+	const entry = { assistantEntryId: "r2", recalledIds: ["a1"], blockState: "cached", heldBack: 1_480 };
+	const { blockState: _placed, ...unplaced } = entry;
+
+	expect(isValidPreviousRequestEntry(unplaced)).toBe(false);
+	expect(isValidPreviousRequestEntry({ ...entry, blockState: undefined })).toBe(false);
+	expect(isValidPreviousRequestEntry({ ...entry, blockState: "elsewhere" })).toBe(false);
+	expect(isValidPreviousRequestEntry({ ...entry, assistantEntryId: "" })).toBe(false);
+	expect(isValidPreviousRequestEntry({ ...entry, assistantEntryId: 7 })).toBe(false);
+	expect(isValidPreviousRequestEntry({ ...entry, recalledIds: "a1" })).toBe(false);
+	expect(isValidPreviousRequestEntry({ ...entry, recalledIds: ["a1", ""] })).toBe(false);
+	expect(isValidPreviousRequestEntry({ ...entry, recalledIds: [7] })).toBe(false);
+	expect(isValidPreviousRequestEntry({ ...entry, heldBack: Number.NaN })).toBe(false);
+	expect(isValidPreviousRequestEntry({ ...entry, heldBack: Number.POSITIVE_INFINITY })).toBe(false);
+	expect(isValidPreviousRequestEntry({ ...entry, heldBack: "1480" })).toBe(false);
 });
