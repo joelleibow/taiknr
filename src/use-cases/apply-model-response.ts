@@ -21,7 +21,7 @@ import { gatePasses, measuredSize, measuredWrite } from "../domain/measurement-g
 import { catR, catS, scaleOf, xTerm, yTerm, zTerm } from "../domain/money-terms.js";
 import type { PathEntry } from "../domain/path-entry.js";
 import type { PreviousRequest } from "../domain/request-facts.js";
-import { carriesUsage, isValidResponse, prompt, type Usage } from "../domain/usage.js";
+import { carriesUsage, isValidResponse, prompt, refusedUsageField, type Usage } from "../domain/usage.js";
 import type { AppliedPlacement } from "./payload-cache.js";
 import type { CacheWarming, ConversationStateHolder, FailureNotifier, Pricing, SessionReader } from "./ports.js";
 
@@ -58,24 +58,6 @@ function between(path: readonly PathEntry[], previous: PreviousRequest | undefin
 	return path.slice(Math.max(start, 0), end);
 }
 
-/** The first count or cost in the usage that is not a finite, non-negative number. */
-function refusedField(usage: Usage): string | undefined {
-	const counts: [string, number | undefined][] = [
-		["input", usage.input],
-		["output", usage.output],
-		["cacheRead", usage.cacheRead],
-		["cacheWrite", usage.cacheWrite],
-		["cacheWrite1h", usage.cacheWrite1h],
-		["reasoning", usage.reasoning],
-		["costTotal", usage.costTotal],
-	];
-	for (const [name, value] of counts) {
-		if (value === undefined) continue;
-		if (!Number.isFinite(value) || value < 0) return name;
-	}
-	return undefined;
-}
-
 /** The single persisted tool result between the two responses, whose id names the item to measure. */
 function measuredEntryId(between: readonly PathEntry[]): string | undefined {
 	const results = between.filter((entry) => entry.kind === "toolResult" && !entry.omitted);
@@ -92,7 +74,7 @@ export function applyModelResponse(intake: ResponseIntake, deps: ApplyModelRespo
 	const path = deps.sessionReader.path();
 	const x = assistantOn(path, intake.entryId);
 	if (x === undefined) return;
-	const refused = refusedField(x.usage);
+	const refused = refusedUsageField(x.usage);
 	if (refused !== undefined) {
 		deps.invalidFact.notifyOnce(`taiknr refused a response's usage. source=turn_end field=${refused}`);
 		return;
