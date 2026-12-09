@@ -274,8 +274,8 @@ test("E4 the streaming phase earns no credit, so the warmer never ran there", ()
 
 test("A37 a tool run past the lifetime is streaming: no warmer, so no credit and no rescue", () => {
 	// The tool result opens no run, so the phase is streaming and no refresh is credited. Its 350,000 ms
-	// is past the 300,000 ms lifetime and inside four 60,000 ms refreshes plus that lifetime, where an
-	// idle phase would have rescued the gap.
+	// is past the 300,000 ms lifetime and inside five 60,000 ms refreshes plus that lifetime (600,000 ms),
+	// where an idle phase would have rescued the gap.
 	const result = liveness(
 		input({
 			x: { usage: usage({ cacheRead: 0, input: 2_000 }), provider: "anthropic", model: "opus-5", timestampMs: 351_000 },
@@ -474,6 +474,51 @@ test("A7 the survival window applies only on a route that has reported cache act
 	expect(wrote.reportedCache).toBe(true);
 	expect(wrote.withinWindow).toBe(true);
 	expect(wrote.cfAlive).toBe(true);
+
+	// Only this provider and model's responses count, so another model's read says nothing about this
+	// route: a session that switched away from a caching model stays judged by its own reads.
+	const otherModel = reported({
+		context: [
+			assistant({ id: "a0", timestampMs: 500, model: "other-model", usage: usage({ input: 100, cacheRead: 1_000 }) }),
+			assistant({ usage: usage({ input: 1_000 }) }),
+			user(1_500),
+		],
+	});
+	expect(otherModel.reportedCache).toBe(false);
+	expect(otherModel.withinWindow).toBe(false);
+	expect(otherModel.cfAlive).toBe(false);
+
+	// Another provider's response does not count either.
+	const otherProvider = reported({
+		context: [
+			assistant({
+				id: "a0",
+				timestampMs: 500,
+				provider: "openrouter",
+				usage: usage({ input: 100, cacheRead: 1_000 }),
+			}),
+			assistant({ usage: usage({ input: 1_000 }) }),
+			user(1_500),
+		],
+	});
+	expect(otherProvider.reportedCache).toBe(false);
+
+	// An earlier response that is not valid reported nothing this route's cache can be inferred from.
+	const abortedBefore = reported({
+		context: [
+			assistant({
+				id: "a0",
+				timestampMs: 500,
+				stopReason: "aborted",
+				usage: usage({ input: 100, cacheRead: 1_000 }),
+			}),
+			assistant({ usage: usage({ input: 1_000 }) }),
+			user(1_500),
+		],
+	});
+	expect(abortedBefore.reportedCache).toBe(false);
+	expect(abortedBefore.withinWindow).toBe(false);
+	expect(abortedBefore.cfAlive).toBe(false);
 });
 
 test("E7 a rescue is a warmer that ran with the gap inside its refreshes plus the lifetime", () => {
@@ -651,7 +696,7 @@ test("a custom message opens the run, so the phase is idle and the warmer did no
 	expect(result.warmerRan).toBe(false);
 });
 
-test("A8 E5 no previous request leaves the trigger gap at 0 and the response gap undefined", () => {
+test("A8 no previous request leaves the trigger gap at 0 and the response gap not a number", () => {
 	const result = liveness(input({ previous: undefined }));
 
 	expect(result.triggerGapMs).toBe(0);

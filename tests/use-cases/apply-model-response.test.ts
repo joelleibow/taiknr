@@ -710,6 +710,42 @@ test("A12 a recall block moved onto a new user message is charged for the rewrit
 	expect(conversation.current().round.rewriteDollars).toBeCloseTo((5_120 * (3.75 - 0.3)) / -1e6, 12);
 });
 
+/**
+ * The state a survival-window case prices: *p* asked with 10,000 tokens cached, a user message opened the
+ * run 1,800 s later, and *x* read 1,000 tokens against σ 3,000, carrying the item this turn committed.
+ * The warmer is off, so only the survival window can keep the taiknr-less cache alive.
+ */
+function windowCase(tier: number | undefined): number {
+	const asking = assistant("r1", usageOf({ input: 100, output: 50, cacheRead: 10_000, cacheWrite: 0 }));
+	const answered = assistant("r2", usageOf({ input: 10, output: 20, cacheRead: 1_000, cacheWrite: 9_000 }), {
+		timestampMs: 1_801_000,
+	});
+	const carried = item("a1", { outputSize: 1_500, stubSize: 20, stubbedAtTurn: 5 });
+	const state = seeded({
+		turnOrdinal: 5,
+		previousRequest: previousOf(asking),
+		sigma: new Map([[modelKey(PROVIDER, MODEL_ID), 3_000]]),
+	});
+	const { conversation, deps } = harness(state, {
+		path: [asking, userMessage("u2", 1_800_000), answered],
+		warming: { ...noWarming(), longestDeclaredTierMs: () => tier },
+	});
+
+	applyModelResponse({ entryId: "r2", items: [carried], eligibleIds: new Set(["a1"]), placement: null }, deps);
+
+	return conversation.current().round.rewriteDollars;
+}
+
+test("A2 the use case reads the survival window from the model's longest declared tier", () => {
+	// The item committed this turn, so *x* is a shaping boundary, and its 1,000-token read sits at or
+	// below σ 3,000. rewriteTokens = 10,100 − (1,000 + 1,480) = 7,620, moved from the 3.75 write rate
+	// to the 0.3 read rate, which a one-hour window admits at a 1,800,000 ms response gap.
+	expect(windowCase(3_600_000)).toBeCloseTo((7_620 * (3.75 - 0.3)) / -1e6, 12);
+	// With no tier declared the window falls back to 300,000 ms, the gap is outside it, and nothing is
+	// charged: the regression that would silently restore the five-minute window.
+	expect(windowCase(undefined)).toBe(0);
+});
+
 test("a rewrite on a route that bills its misses as input is charged at the input rate", () => {
 	const asking = assistant("r1", usageOf({ input: 2_998, output: 2_589, cacheRead: 108_381, cacheWrite: 0 }));
 	const answered = assistant("r2", usageOf({ input: 12_387, output: 245, cacheRead: 15_434, cacheWrite: 0 }), {
