@@ -37,7 +37,7 @@ taiknr does two things about that.
 
 **Needed outputs come back.** When you send a message, a small, cheap model reads the stubs and picks the outputs your message needs. Those go back in full, at the end of your message, for that turn only.
 
-Why the end, and why only one turn? The cache. Providers cache the front of a prompt, and reading it again costs a fraction while that cache is alive and the front hasn't changed. So taiknr never touches a settled stub, and recall only goes at the very end, after everything the cache holds. The front stays byte-identical, which preserves reuse but cannot keep an expired cache alive. For pricing, the response's own cache read and pi's warmer rescue can count the cache as alive. A prompt-shaping boundary can also count inside a survival window: the longest cache lifetime pi declares for the model, or five minutes when pi declares none, on a route that has reported cache activity. [How taiknr works](docs/how-it-works.md#the-survival-window-behind-rewrite-pricing) has the whole rule.
+Why the end, and why only one turn? The cache. Providers cache the front of a prompt, and reading it again costs a fraction while that cache is alive and the front hasn't changed. So taiknr never touches a settled stub, and recall only goes at the very end, after everything the cache holds. The front stays byte-identical, which preserves reuse but cannot keep an expired cache alive. For pricing, the response's own cache read and pi's warmer rescue can count the cache as alive. A prompt-shaping boundary can also count inside a survival window: the longest cache lifetime pi declares for the model, or five minutes when pi declares none, on a route that has reported cache activity. The exception is a request that read 0 with no stub committed since the previous response and only a recall edit at that prompt's tail; it counts as cold. Inside the window, stubs and recall edits behind a later message stay charged. [How taiknr works](docs/how-it-works.md#the-survival-window-behind-rewrite-pricing) has the whole rule.
 
 The whole design, with apologies to Tim Peters:
 
@@ -53,7 +53,7 @@ Over two days of my ordinary work, taiknr's accounting at the time reported $182
 
 Those figures came from the earlier cache-liveness rule, which could miss rewrites. The $182 may overstate the saving under the [survival-window rule](docs/adr/0017-price-cache-rewrites-with-a-survival-window.md); no revised total has been computed.
 
-[Two days with taiknr](docs/case-studies/two-days-with-taiknr.md) has the charts, the rounds that lost money, and what the numbers can and can't tell you. The [addendum](docs/case-studies/two-days-with-taiknr-addendum.md) shows where those figures went wrong, what the Gemini API audit found, and what changed in a 2,410-session replay.
+[Two days with taiknr](docs/case-studies/two-days-with-taiknr.md) has the charts, the rounds that lost money, and what the numbers can and can't tell you. The [addendum](docs/case-studies/two-days-with-taiknr-addendum.md) shows where those figures went wrong, what the Gemini API audit found, and what changed in a 2,433-session replay.
 
 ## Is it new
 
