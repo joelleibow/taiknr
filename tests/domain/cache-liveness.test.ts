@@ -290,7 +290,7 @@ test("A37 a tool run past the lifetime is streaming: no warmer, so no credit and
 	expect(result.rescue).toBe(false);
 });
 
-test("E5 the refresh count is the gap over the refresh delay, capped by the phase's maximum age", () => {
+test("A8 E5 the refresh count is the trigger gap over the refresh delay, capped by the phase's maximum age", () => {
 	const result = liveness(input({ previous: previous({ timestampMs: 1_000 }), between: [user(1_000_000)] }));
 
 	expect(result.triggerGapMs).toBe(999_000);
@@ -651,7 +651,7 @@ test("a custom message opens the run, so the phase is idle and the warmer did no
 	expect(result.warmerRan).toBe(false);
 });
 
-test("E5 no previous request leaves the trigger gap at 0 and the response gap undefined", () => {
+test("A8 E5 no previous request leaves the trigger gap at 0 and the response gap undefined", () => {
 	const result = liveness(input({ previous: undefined }));
 
 	expect(result.triggerGapMs).toBe(0);

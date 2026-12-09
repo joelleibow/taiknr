@@ -68,7 +68,7 @@ function summaryFor(
  * newest well-formed entry keyed to that same id on that same path. Every field has one source — the
  * entry for the recalled ids, the block's placement and the signed held-back count; the assistant entry
  * for its usage, provider, model and timestamp; that entry's validity; and σ over the path up to it in
- * its own compaction epoch. A reflected predecessor records no thinking level. No match leaves no
+ * its own compaction epoch. A rebuilt predecessor records no thinking level. No match leaves no
  * predecessor, and an older response is never scanned back to.
  */
 function rebuiltPrevious(path: readonly PathEntry[], records: RecordStore): PreviousRequest | undefined {
