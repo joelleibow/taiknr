@@ -12,6 +12,9 @@ import { type ExtensionAPI, SettingsManager } from "@earendil-works/pi-coding-ag
 import type { CacheWarmingMode } from "../../domain/cache-liveness.js";
 import type { CacheWarming, ModelHandle } from "../../use-cases/ports.js";
 
+/** The two tiers a model may declare a prompt cache lifetime for, the short one and the long one. */
+const TIERS = ["short", "long"] as const;
+
 /** A handle's model, the one conversion between the port's brand and pi's catalog type. */
 function modelOf(handle: ModelHandle): Model<Api> {
 	return handle as unknown as Model<Api>;
@@ -29,6 +32,15 @@ export function createPiCacheWarmingAdapter(pi: ExtensionAPI): CacheWarming {
 		replayable: (model, level) =>
 			isCacheWarmingReplayable(modelOf(model), { reasoning: level === "off" ? undefined : level }),
 		ttlMs: (model) => getPromptCacheTtlMs(modelOf(model), undefined),
+		// Each tier is asked for by name, because a bare ask resolves the tier the shell's retention names
+		// and a model may declare only the other one.
+		longestDeclaredTierMs: (model) => {
+			const declared = TIERS.flatMap((cacheRetention) => {
+				const ttlMs = getPromptCacheTtlMs(modelOf(model), { cacheRetention });
+				return ttlMs === undefined ? [] : [ttlMs];
+			});
+			return declared.length === 0 ? undefined : Math.max(...declared);
+		},
 		delayMs: (ttl) => getCacheWarmingDelayMs(ttl),
 		maxIdleAgeMs: CACHE_WARMING_MAX_IDLE_AGE_MS,
 		maxAgeMs: CACHE_WARMING_MAX_AGE_MS,
