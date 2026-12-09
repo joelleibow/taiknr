@@ -773,7 +773,8 @@ function zeroReadCase(kind: "tail" | "newBlock" | "behind" | "stub") {
 			timestampMs: 61_000,
 		}),
 	];
-	// *p* recalled the carried item beside its own 20-token stub, so its block is the tail of its prompt.
+	// What *p*'s request held back: in 'tail' and 'behind' it recalled the carried item beside its own
+	// 20-token stub, 1,480 − 1,500 = −20; in 'newBlock' the stub stood in for it; in 'stub' it was whole.
 	const recalled = kind === "tail" || kind === "behind" ? ["a1"] : [];
 	const heldBack = kind === "newBlock" ? 1_480 : stubbed ? 0 : -20;
 	const carried = item("a1", { outputSize: 1_500, stubSize: 20, stubbedAtTurn: stubbed ? 5 : 1 });

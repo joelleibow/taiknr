@@ -235,10 +235,9 @@ function routeReportedCache(x: LivenessInput["x"], context: readonly PathEntry[]
  */
 function recallEditAtTail(
 	context: readonly PathEntry[],
-	previous: PreviousRequest | undefined,
+	previous: PreviousRequest,
 	userMessageBetween: boolean,
 ): boolean {
-	if (previous === undefined) return false;
 	if (previous.recalledIds.length === 0 && userMessageBetween) return true;
 	// *p*'s own entry is found by its id alone: a later omission changes what *x* carries, not what *p* sent.
 	const index = context.findIndex((entry) => entry.id === previous.entryId);
@@ -297,16 +296,20 @@ export function liveness(input: LivenessInput): Liveness {
 	const previous = input.previous;
 	const sameModel =
 		previous !== undefined && previous.provider === input.x.provider && previous.model === input.x.model;
-	// A read of nothing proves the taiknr-less request missed only when a change behind *p*'s own block
-	// could explain it: a stub committed since *p*, or an edit that reached behind the block's message.
-	const tailZeroRead =
-		input.x.usage.cacheRead === 0 &&
-		!input.committedSince &&
-		recallEditAtTail(input.context, previous, input.userMessageBetween);
+	// A read of nothing shows the taiknr-less request missed too only where nothing reaching behind *p*'s
+	// own block changed: no stub committed since *p*, and a recall change at the tail of *p*'s prompt.
 	const cfAlive =
 		previous === undefined || compactionBetween || !sameModel
 			? readAliveNow
-			: readAliveNow || rescue || (input.shaping && withinWindow && !tailZeroRead);
+			: readAliveNow ||
+				rescue ||
+				(input.shaping &&
+					withinWindow &&
+					!(
+						input.x.usage.cacheRead === 0 &&
+						!input.committedSince &&
+						recallEditAtTail(input.context, previous, input.userMessageBetween)
+					));
 
 	return {
 		readAlive: readAliveNow,
