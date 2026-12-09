@@ -68,7 +68,7 @@ function usage(overrides: Partial<Usage> = {}): Usage {
 }
 
 /** The previous request as the state keeps it. */
-function previous(overrides: Partial<PreviousRequest> = {}): PreviousRequest {
+function previous(overrides: Partial<Omit<PreviousRequest, "origin">> = {}): PreviousRequest {
 	return {
 		entryId: "r2",
 		provider: "anthropic",
@@ -79,6 +79,7 @@ function previous(overrides: Partial<PreviousRequest> = {}): PreviousRequest {
 		heldBack: 1_480,
 		blockState: "cached",
 		recalledIds: ["a1"],
+		origin: "observed",
 		thinkingLevel: "off",
 		sigma: 1_500,
 		...overrides,

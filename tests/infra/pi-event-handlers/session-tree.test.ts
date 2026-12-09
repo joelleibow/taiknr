@@ -108,6 +108,7 @@ test("a tree jump clears the previous request the state held", () => {
 			heldBack: 0,
 			blockState: null,
 			recalledIds: [],
+			origin: "observed",
 			thinkingLevel: "off",
 			sigma: undefined,
 		},

@@ -113,6 +113,7 @@ function previousOf(entry: AssistantEntry, overrides: Partial<PreviousRequest> =
 		heldBack: 0,
 		blockState: null,
 		recalledIds: [],
+		origin: "observed",
 		thinkingLevel: "off",
 		sigma: undefined,
 		...overrides,
@@ -281,6 +282,28 @@ test("a refresh replaying the previous request is priced at its model with its h
 	expect(conversation.current().round.stubSavingDollars).toBeCloseTo(0.000444, 9);
 });
 
+test("A15 a rebuilt predecessor's persisted refresh still prices at its own model with its held back", () => {
+	const asking = assistant("r1", usageOf({ input: 1_000, output: 50, cacheRead: 0, cacheWrite: 0 }));
+	const answered = assistant("r2", usageOf({ input: 0, output: 20, cacheRead: 3_000, cacheWrite: 1_550 }));
+	const state = seeded({
+		previousRequest: previousOf(asking, { heldBack: 1_480, sigma: 3_000, origin: "rebuilt" }),
+	});
+	const { conversation, deps } = harness(state, {
+		path: [
+			asking,
+			cacheWarm("w1", usageOf({ input: 0, output: 0, cacheRead: 3_900, cacheWrite: 0 })),
+			toolResult("t1"),
+			answered,
+		],
+	});
+
+	applyModelResponse({ entryId: "r2", items: [], eligibleIds: new Set(), placement: null }, deps);
+
+	// The refresh replayed a prefix the provider was still holding: 1,480 held-back tokens at the 0.3
+	// read rate per million, its own price subtracted from its own term.
+	expect(conversation.current().round.stubSavingDollars).toBeCloseTo((1_480 * 0.3) / 1e6, 9);
+});
+
 test("a refresh recorded before a compaction is priced against the previous request's σ", () => {
 	const asking = assistant("r1", usageOf({ input: 1_000, output: 50, cacheRead: 0, cacheWrite: 0 }));
 	const answered = assistant("r2", usageOf({ input: 0, output: 20, cacheRead: 3_000, cacheWrite: 1_550 }));
@@ -314,7 +337,10 @@ test("the previous request group carries the thinking level the request's facts 
 
 	applyModelResponse({ entryId: "r2", items: [], eligibleIds: new Set(), placement: null }, deps);
 
-	expect(conversation.current().previousRequest?.thinkingLevel).toBe("high");
+	// What this process applied is an observed predecessor, and only that variant records a level.
+	const previous = conversation.current().previousRequest;
+	expect(previous?.origin).toBe("observed");
+	expect(previous?.origin === "observed" ? previous.thinkingLevel : undefined).toBe("high");
 });
 
 /** The two responses cases 1–3 pair: an asking one and its answering one. */
@@ -515,23 +541,29 @@ test("a request with no estimate records no miss", () => {
  * The two warming cases' one state: *p* asked with 10,000 tokens cached and nothing withheld, a user
  * message opened the run 299,000 ms after *p* — four idle refreshes at $0.01 — and *x* read 9,000
  * tokens with one carried item. The entries the path holds before *p* decide whether the warmer ran.
+ * The probe records every thinking level the warmer's replayability was asked at.
  */
-function warmingCase(before: readonly PathEntry[]): number {
+function warmingCase(before: readonly PathEntry[], origin: PreviousRequest["origin"] = "observed") {
 	const asking = assistant("r1", usageOf({ input: 0, output: 20, cacheRead: 10_000, cacheWrite: 0 }));
 	const opened: PathEntry = { kind: "user", id: "u2", timestampMs: 300_000, omitted: false };
 	const answered = assistant("r2", usageOf({ input: 100, output: 20, cacheRead: 9_000, cacheWrite: 0 }), {
 		timestampMs: 400_000,
 	});
 	const carried = item("a1", { outputSize: 1_500, stubSize: 20 });
-	const state = seeded({ previousRequest: previousOf(asking) });
-	const { conversation, deps } = harness(state, {
-		path: [...before, asking, opened, answered],
-		warming: idleWarming(),
-	});
+	const levels: ThinkingLevel[] = [];
+	const warming: CacheWarming = {
+		...idleWarming(),
+		replayable: (_model, level) => {
+			levels.push(level);
+			return true;
+		},
+	};
+	const state = seeded({ previousRequest: previousOf(asking, { origin }) });
+	const { conversation, deps } = harness(state, { path: [...before, asking, opened, answered], warming });
 
 	applyModelResponse({ entryId: "r2", items: [carried], eligibleIds: new Set(["a1"]), placement: null }, deps);
 
-	return conversation.current().round.rewriteDollars;
+	return { rewriteDollars: conversation.current().round.rewriteDollars, levels };
 }
 
 test("a compaction before the previous request stops the warmer's credit", () => {
@@ -539,12 +571,23 @@ test("a compaction before the previous request stops the warmer's credit", () =>
 	// and the taiknr-less warmer stopped at each settle: no refresh was spared, so no credit is taken.
 	const compactionEntry: PathEntry = { kind: "compaction", id: "k1", firstKeptEntryId: "r1" };
 
-	expect(warmingCase([compactionEntry])).toBe(0);
+	expect(warmingCase([compactionEntry]).rewriteDollars).toBe(0);
 });
 
 test("the same run with no compaction takes the warmer's credit", () => {
 	// Four idle refreshes at $0.01, and *x* wrote nothing to charge for: the credit is the whole term.
-	expect(warmingCase([])).toBeCloseTo(0.04, 9);
+	expect(warmingCase([]).rewriteDollars).toBeCloseTo(0.04, 9);
+});
+
+test("A14 a rebuilt predecessor takes no avoided-refresh credit and is never asked to replay", () => {
+	const rebuilt = warmingCase([], "rebuilt");
+	const observed = warmingCase([], "observed");
+
+	expect(observed.rewriteDollars).toBeCloseTo(0.04, 9);
+	expect(rebuilt.rewriteDollars).toBe(0);
+	// A rebuilt predecessor records no thinking level, so the warmer has nothing to replay at.
+	expect(rebuilt.levels).toEqual([]);
+	expect(observed.levels).toEqual(["off"]);
 });
 
 /**

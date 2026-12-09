@@ -56,6 +56,7 @@ function previous(overrides: Partial<PreviousRequest> = {}): PreviousRequest {
 		heldBack: 1_480,
 		blockState: "cached",
 		recalledIds: [],
+		origin: "observed",
 		thinkingLevel: "off",
 		sigma: 1_500,
 		...overrides,
@@ -291,6 +292,7 @@ test("a start's restore empties the pending items and the accrual", () => {
 		path: { turnOrdinal: 6, recalledTurns: { a1: 2, a2: 1 } },
 		openingKey: "p2",
 		fileTotals: { ...emptyState().fileTotals, heldBack: 240 },
+		previousRequest: undefined,
 	};
 	const after = restored(before, parts);
 
@@ -313,6 +315,7 @@ test("a start's restore drops the tally's pruned ids", () => {
 		path: { turnOrdinal: 6, recalledTurns: { a1: 2, a2: 1 } },
 		openingKey: undefined,
 		fileTotals: emptyState().fileTotals,
+		previousRequest: undefined,
 	});
 
 	expect(after.recalledTurns).toEqual({ a1: 2 });
@@ -335,6 +338,7 @@ test("a tree's restore keeps the file totals and the accrual and empties the pre
 		sigma: new Map([["anthropic\u0000opus-5", 1_500]]),
 		path: { turnOrdinal: 9, recalledTurns: { a1: 1 } },
 		openingKey: "p9",
+		previousRequest: undefined,
 	});
 
 	expect(after.fileTotals).toEqual(before.fileTotals);
@@ -343,6 +347,40 @@ test("a tree's restore keeps the file totals and the accrual and empties the pre
 	expect(after.previousRequest).toBeUndefined();
 	expect(after.turnOrdinal).toBe(9);
 	expect(after.openingKey).toBe("p9");
+});
+
+test("A31 a start's and a tree's restore carry the rebuilt predecessor, and a compact's leaves it standing", () => {
+	const rebuilt = previous({ origin: "rebuilt", entryId: "r2", heldBack: -20, blockState: null, recalledIds: ["a1"] });
+	const start: RestoredParts = {
+		kind: "start",
+		marks: new Map(),
+		heldIds: new Set(),
+		sigma: new Map(),
+		path: undefined,
+		openingKey: undefined,
+		fileTotals: emptyState().fileTotals,
+		previousRequest: rebuilt,
+	};
+	const tree: RestoredParts = {
+		kind: "tree",
+		marks: new Map(),
+		heldIds: new Set(),
+		pruned: new Set(),
+		sigma: new Map(),
+		path: undefined,
+		openingKey: undefined,
+		previousRequest: rebuilt,
+	};
+
+	expect(restored(state(), start).previousRequest).toEqual(rebuilt);
+	expect(restored(state({ previousRequest: previous() }), tree).previousRequest).toEqual(rebuilt);
+	// A start or a tree that matched nothing clears what the live state held.
+	expect(
+		restored(state({ previousRequest: previous() }), { ...tree, previousRequest: undefined }).previousRequest,
+	).toBeUndefined();
+
+	const compact: RestoredParts = { kind: "compact", marks: new Map(), heldIds: new Set(), pruned: new Set() };
+	expect(restored(state({ previousRequest: previous() }), compact).previousRequest).toEqual(previous());
 });
 
 test("a compact's restore keeps the previous request and empties the σ map", () => {
@@ -378,6 +416,7 @@ test("a record's restore applied twice leaves the state identical", () => {
 		path: { turnOrdinal: 6, recalledTurns: { a1: 2 } },
 		openingKey: "p2",
 		fileTotals: { ...emptyState().fileTotals, heldBack: 240 },
+		previousRequest: undefined,
 	};
 	const once = restored(state(), parts);
 
@@ -397,6 +436,7 @@ test("a tree's restore applied twice leaves the state identical", () => {
 		sigma: new Map(),
 		path: { turnOrdinal: 9, recalledTurns: { a1: 1 } },
 		openingKey: "p9",
+		previousRequest: undefined,
 	};
 	const once = restored(before, parts);
 
@@ -443,6 +483,7 @@ test("a tree's restore drops the pending items the new path prunes and restores 
 		sigma: new Map(),
 		path: { turnOrdinal: 9, recalledTurns: {} },
 		openingKey: "p9",
+		previousRequest: undefined,
 	});
 
 	expect(after.pendingItems.map(({ id }) => id)).toEqual(["p3"]);

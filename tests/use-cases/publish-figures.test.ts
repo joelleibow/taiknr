@@ -111,7 +111,7 @@ test("the turn figure is the carried items' held-back sum with no previous reque
 	expect(pushed.tokensHeldBackTurn).toBe(2_360);
 });
 
-test("the turn figure is the previous request's held-back figure, never the accrual's recalled ids", () => {
+test("A32 the turn figure is the previous request's held-back figure, never the accrual's recalled ids", () => {
 	const items = [item("a1", 1_500, 20), item("a2", 900, 20)];
 	const state = stateWith({
 		requestRecalledIds: ["a1"],
@@ -125,7 +125,7 @@ test("the turn figure is the previous request's held-back figure, never the accr
 			heldBack: -20,
 			blockState: null,
 			recalledIds: ["a1"],
-			thinkingLevel: "off",
+			origin: "rebuilt",
 			sigma: undefined,
 		},
 	});

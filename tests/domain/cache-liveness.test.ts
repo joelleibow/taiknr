@@ -69,7 +69,7 @@ function compaction(firstKeptEntryId: string, id = "k1"): PathEntry {
 }
 
 /** The previous request as the state keeps it. */
-function previous(overrides: Partial<PreviousRequest> = {}): PreviousRequest {
+function previous(overrides: Partial<Omit<PreviousRequest, "origin">> = {}): PreviousRequest {
 	return {
 		entryId: "a1",
 		provider: "anthropic",
@@ -80,6 +80,7 @@ function previous(overrides: Partial<PreviousRequest> = {}): PreviousRequest {
 		heldBack: 1_480,
 		blockState: "cached",
 		recalledIds: [],
+		origin: "observed",
 		thinkingLevel: "off",
 		sigma: 1_500,
 		...overrides,

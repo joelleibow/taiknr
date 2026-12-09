@@ -111,8 +111,9 @@ export function restoreConversation(event: RestoreEvent, deps: RestoreConversati
 						openingKey,
 						path: latest,
 						fileTotals: fileTotals ?? foldTotals([], []),
+						previousRequest: undefined,
 					}
-				: { kind: "tree", marks, heldIds, pruned, sigma, openingKey, path: latest };
+				: { kind: "tree", marks, heldIds, pruned, sigma, openingKey, path: latest, previousRequest: undefined };
 		return restored(state, parts);
 	});
 }

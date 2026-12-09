@@ -156,10 +156,12 @@ export function applyModelResponse(intake: ResponseIntake, deps: ApplyModelRespo
 				delayMs: ttlMs === undefined ? undefined : deps.cacheWarming.delayMs(ttlMs),
 				maxIdleAgeMs: deps.cacheWarming.maxIdleAgeMs,
 				maxAgeMs: deps.cacheWarming.maxAgeMs,
+				// Only a request this process applied has a level pi's warmer could replay at: a rebuilt
+				// predecessor records none, so no rescue is claimed for it.
 				replayable:
-					resolved === undefined
+					resolved === undefined || previous?.origin !== "observed"
 						? false
-						: deps.cacheWarming.replayable(resolved.model, previous?.thinkingLevel ?? "off"),
+						: deps.cacheWarming.replayable(resolved.model, previous.thinkingLevel),
 				decision,
 			},
 		});
@@ -300,6 +302,7 @@ export function applyModelResponse(intake: ResponseIntake, deps: ApplyModelRespo
 			heldBack,
 			blockState: intake.placement?.block ?? null,
 			recalledIds: state.requestRecalledIds,
+			origin: "observed",
 			thinkingLevel: state.requestThinkingLevel,
 			sigma: next.sigma.get(key),
 		});
