@@ -415,6 +415,24 @@ test("the response's facts come off the path by its id, not from the intake", ()
 	expect(previous?.usage).toEqual(answered.usage);
 });
 
+test("A36 a later request of a round that recalled on its opening carries none, so its held-back figure subtracts nothing", () => {
+	const asking = assistant("r1", usageOf({ input: 1_000, output: 50, cacheRead: 0, cacheWrite: 0 }));
+	const answered = assistant("r2", usageOf({ input: 0, output: 20, cacheRead: 3_000, cacheWrite: 1_550 }));
+	const carried = item("a1", { outputSize: 1_500, stubSize: 20 });
+	const state = seeded({
+		previousRequest: previousOf(asking),
+		roundRecalledIds: ["a1"],
+		requestRecalledIds: [],
+	});
+	const { conversation, deps } = harness(state, { path: [asking, answered] });
+
+	applyModelResponse({ entryId: "r2", items: [carried], eligibleIds: new Set(["a1"]), placement: null }, deps);
+
+	// The round recalled a1 on its opening request, not on this one, so this request's held-back figure
+	// is the item's output less its stub and nothing is given back.
+	expect(conversation.current().previousRequest?.heldBack).toBe(1_480);
+});
+
 test("a tool-calling response and the one after it are both applied", () => {
 	const asking = assistant("r1", usageOf({ input: 1_000, output: 50, cacheRead: 0, cacheWrite: 0 }));
 	const calling = assistant("r2", usageOf({ input: 0, output: 20, cacheRead: 1_000, cacheWrite: 0 }), {
@@ -637,6 +655,59 @@ test("a new block on a route that reports no write costs the input rate", () => 
 	// The route bills its misses as plain input, so the block's 1,000 tokens cost 3, not the catalog's
 	// 3.75 a write is listed at.
 	expect(recallCase([userMessage()], 0)).toBeCloseTo(-0.003, 9);
+});
+
+test("A10 a user message between two requests that recalled nothing is charged no rewrite", () => {
+	const asking = assistant("r1", usageOf({ input: 100, output: 50, cacheRead: 10_000, cacheWrite: 0 }));
+	const answered = assistant("r2", usageOf({ input: 10, output: 20, cacheRead: 1_000, cacheWrite: 5_000 }), {
+		timestampMs: 100_000,
+	});
+	const state = seeded({
+		previousRequest: previousOf(asking, { blockState: "cached", recalledIds: [] }),
+		sigma: new Map([[modelKey(PROVIDER, MODEL_ID), 3_000]]),
+	});
+	const { conversation, deps } = harness(state, { path: [asking, userMessage("u2", 50_000), answered] });
+
+	applyModelResponse(
+		{ entryId: "r2", items: [], eligibleIds: new Set(), placement: { carrierRead: null, block: "cached" } },
+		deps,
+	);
+
+	// A user message opened the round but neither request recalled anything, so *x* shapes nothing and,
+	// reading at or below σ, the taiknr-less cache counts as cold.
+	expect(conversation.current().round.rewriteDollars).toBe(0);
+});
+
+test("A12 a recall block moved onto a new user message is charged for the rewrite it caused", () => {
+	const asking = assistant("r1", usageOf({ input: 100, output: 50, cacheRead: 10_000, cacheWrite: 0 }));
+	const answered = assistant("r2", usageOf({ input: 10, output: 20, cacheRead: 4_000, cacheWrite: 6_100 }), {
+		timestampMs: 305_000,
+	});
+	// Two items whose stubs stand at 10 tokens each: *x* gives back 1,000 recalled tokens and withheld
+	// 980, so its held-back figure is −20.
+	const first = item("a", { outputSize: 500, stubSize: 10, stubbedAtTurn: 1 });
+	const second = item("b", { outputSize: 500, stubSize: 10, stubbedAtTurn: 1 });
+	const state = seeded({
+		turnOrdinal: 5,
+		previousRequest: previousOf(asking, { blockState: "cached", recalledIds: ["a", "b"] }),
+		requestRecalledIds: ["a", "b"],
+		sigma: new Map([[modelKey(PROVIDER, MODEL_ID), 3_000]]),
+	});
+	const { conversation, deps } = harness(state, { path: [asking, userMessage("u2", 300_000), answered] });
+
+	applyModelResponse(
+		{
+			entryId: "r2",
+			items: [first, second],
+			eligibleIds: new Set(["a", "b"]),
+			placement: { carrierRead: null, block: "cached" },
+		},
+		deps,
+	);
+
+	// The block moved, so the boundary is shaping and *x* is read alive: rewriteTokens is
+	// 10,100 − (4,000 − 20) − 1,000 = 5,120, moved from the 3.75 write rate to the 0.3 read rate.
+	expect(conversation.current().round.rewriteDollars).toBeCloseTo((5_120 * (3.75 - 0.3)) / -1e6, 12);
 });
 
 test("a rewrite on a route that bills its misses as input is charged at the input rate", () => {

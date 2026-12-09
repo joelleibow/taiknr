@@ -4,6 +4,7 @@ import {
 	liveness,
 	modelKey,
 	readAlive,
+	recallBlockMoved,
 	shaping,
 	sigmaFor,
 	warmingPhase,
@@ -100,11 +101,15 @@ export function applyModelResponse(intake: ResponseIntake, deps: ApplyModelRespo
 		const key = modelKey(x.provider, x.model);
 		const sigma = state.sigma.get(key);
 		const carriedAny = views.some(isCarried);
+		// Only a user message moves the recall block: recall attaches it to the latest user message, and a
+		// custom message opens no round (design §4.4, §4.5). Worked out once, before either reader.
+		const userMessageBetween = stretch.some((entry) => entry.kind === "user");
 		const shapingNow = shaping({
 			views,
 			turnOrdinal: state.turnOrdinal,
 			xRecalledIds: state.requestRecalledIds,
 			pRecalledIds: previous?.recalledIds ?? [],
+			userMessageBetween,
 		});
 
 		// The measurement gate's size and write, against the previous-request group as it stood.
@@ -150,6 +155,8 @@ export function applyModelResponse(intake: ResponseIntake, deps: ApplyModelRespo
 			sigma,
 			carriedAny,
 			shaping: shapingNow,
+			longestDeclaredTierMs:
+				resolved === undefined ? undefined : deps.cacheWarming.longestDeclaredTierMs(resolved.model),
 			warming: {
 				mode,
 				ttlMs,
@@ -191,9 +198,11 @@ export function applyModelResponse(intake: ResponseIntake, deps: ApplyModelRespo
 			previousBlock: previous?.blockState,
 			xRecalledIds: state.requestRecalledIds,
 			pRecalledIds: previous?.recalledIds ?? [],
-			// Only a user message moves the block: recall attaches it to the latest user message, and a
-			// custom message opens no round (design §4.4, §4.5).
-			userMessageBetween: stretch.some((entry) => entry.kind === "user"),
+			moved: recallBlockMoved({
+				pRecalledIds: previous?.recalledIds ?? [],
+				xRecalledIds: state.requestRecalledIds,
+				userMessageBetween,
+			}),
 			readAlive: answers.readAlive,
 			usage: x.usage,
 		});

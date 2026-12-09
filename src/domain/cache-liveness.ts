@@ -4,9 +4,18 @@ import type { PreviousRequest } from "./request-facts.js";
 import { isValidResponse, prompt, type Usage } from "./usage.js";
 
 /**
- * Whether a cache was alive, from design §4.4a's one rule. It reads the path's plain entries, the
- * previous request and the warming port's answers as plain values, and it names no host type.
+ * Whether a cache was alive, from design §4.4a's one rule and the survival window that narrows it. It
+ * reads the path's plain entries, the previous request and the warming port's answers as plain values,
+ * and it names no host type.
  */
+
+/**
+ * The survival window a route that declares no cache tier falls back to, in milliseconds.
+ *
+ * shortcut: pi's own `CACHE_TTL_MS` (`dist/core/cache-stats.js`, `5 * 60 * 1000`) sits outside the
+ * package's export map, so its value is copied here. Re-check it when pi's cache defaults move.
+ */
+export const SURVIVAL_WINDOW_FALLBACK_MS = 300_000;
 
 /** The warming mode pi's own settings resolve to, translated into the domain's names. */
 export type CacheWarmingMode = "off" | "streaming" | "idle";
@@ -38,6 +47,8 @@ export interface LivenessInput {
 	sigma: number | undefined;
 	carriedAny: boolean;
 	shaping: boolean;
+	/** The larger cache lifetime the model declares, or nothing when it declares neither tier. */
+	longestDeclaredTierMs: number | undefined;
 	warming: WarmingAnswers;
 }
 
@@ -47,10 +58,14 @@ export interface Liveness {
 	cfAlive: boolean;
 	warmerRan: boolean;
 	k: number;
-	withinTtl: boolean;
+	/** *p*'s entry to the trigger's, which the warmer's terms read; `0` when either is missing. */
+	triggerGapMs: number;
+	/** *p*'s entry to *x*'s, which the survival window reads; not a number when there is no *p*. */
+	responseGapMs: number;
+	withinWindow: boolean;
+	reportedCache: boolean;
 	rescue: boolean;
 	phase: WarmingPhase;
-	gapMs: number;
 }
 
 /** σ's key for a model: its provider and its name, so two providers' models with one name never share. */
@@ -82,17 +97,41 @@ export function readAlive(usage: Usage, sigma: number | undefined): boolean {
 }
 
 /**
- * Whether a request is a prompt-shaping boundary: an item committed since the asking response, or a
- * recall block whose ordered ids differ from the previous request's. Read before the turn ordinal's bump.
+ * Whether the recall block moved: the previous request carried a non-empty block, a user message opened
+ * a round since, and the same ordered ids rode that message, so the block sits somewhere new.
+ */
+export function recallBlockMoved(input: {
+	pRecalledIds: readonly string[];
+	xRecalledIds: readonly string[];
+	userMessageBetween: boolean;
+}): boolean {
+	if (input.pRecalledIds.length === 0 || !input.userMessageBetween) return false;
+	return (
+		input.xRecalledIds.length === input.pRecalledIds.length &&
+		input.xRecalledIds.every((id, index) => id === input.pRecalledIds[index])
+	);
+}
+
+/**
+ * Whether a request is a prompt-shaping boundary: an item committed since the asking response, a recall
+ * block whose ordered ids differ from the previous request's, or a block that moved onto a new user
+ * message. Read before the turn ordinal's bump.
  */
 export function shaping(input: {
 	views: readonly ItemView[];
 	turnOrdinal: number;
 	xRecalledIds: readonly string[];
 	pRecalledIds: readonly string[];
+	userMessageBetween: boolean;
 }): boolean {
 	const committedSince = input.views.some((view) => committedSinceLastResponse(view, input.turnOrdinal));
 	if (committedSince) return true;
+	const moved = recallBlockMoved({
+		pRecalledIds: input.pRecalledIds,
+		xRecalledIds: input.xRecalledIds,
+		userMessageBetween: input.userMessageBetween,
+	});
+	if (moved) return true;
 	if (input.xRecalledIds.length !== input.pRecalledIds.length) return true;
 	return input.xRecalledIds.some((id, index) => id !== input.pRecalledIds[index]);
 }
@@ -163,17 +202,52 @@ export function warmingPhase(between: readonly PathEntry[]): WarmingPhase {
 	return trigger !== undefined && (trigger.kind === "user" || trigger.kind === "customMessage") ? "idle" : "streaming";
 }
 
-/** Design §4.4a's one rule: the six conditions, *k*, the lifetime, the rescue and the two livenesses. */
+/** Whether a usage reported cache activity, which is what the survival window's guard reads. */
+function reportedActivity(usage: Usage): boolean {
+	return usage.cacheRead > 0 || usage.cacheWrite > 0;
+}
+
+/**
+ * Whether *x*'s route has ever reported cache activity: *x* itself, or an earlier valid response of the
+ * same provider and model in its context. A response a null edit omitted still counts, because omission
+ * changes what later requests carry, not what the provider reported.
+ */
+function routeReportedCache(x: LivenessInput["x"], context: readonly PathEntry[]): boolean {
+	if (reportedActivity(x.usage)) return true;
+	return context.some(
+		(entry) =>
+			entry.kind === "assistant" &&
+			entry.provider === x.provider &&
+			entry.model === x.model &&
+			isValidResponse({ stopReason: entry.stopReason, usage: entry.usage }) &&
+			reportedActivity(entry.usage),
+	);
+}
+
+/**
+ * Design §4.4a's one rule: the six warmer conditions, *k*, the lifetime, the rescue, and the two
+ * livenesses, with the survival window standing in for the requested tier's inside a shaping boundary.
+ */
 export function liveness(input: LivenessInput): Liveness {
 	const anchor = anchorOf(input.between);
 	const trigger = triggerOf(input.between, anchor);
 	const opensRun = trigger !== undefined && (trigger.kind === "user" || trigger.kind === "customMessage");
 	const phase = warmingPhase(input.between);
-	const gapMs =
+	const triggerGapMs =
 		trigger !== undefined && "timestampMs" in trigger && input.previous !== undefined
 			? trigger.timestampMs - input.previous.timestampMs
 			: 0;
+	const responseGapMs = input.previous === undefined ? Number.NaN : input.x.timestampMs - input.previous.timestampMs;
 	const readAliveNow = readAlive(input.x.usage, input.sigma);
+	const reportedCacheNow = routeReportedCache(input.x, input.context);
+	const survivalWindowMs = input.longestDeclaredTierMs ?? SURVIVAL_WINDOW_FALLBACK_MS;
+	// A clock-skewed negative gap and an unparseable timestamp both close the window rather than open it.
+	const withinWindow =
+		input.previous !== undefined &&
+		reportedCacheNow &&
+		Number.isFinite(responseGapMs) &&
+		responseGapMs >= 0 &&
+		responseGapMs <= survivalWindowMs;
 
 	const warmerRan =
 		opensRun &&
@@ -189,14 +263,13 @@ export function liveness(input: LivenessInput): Liveness {
 	const k =
 		input.warming.delayMs === undefined
 			? 0
-			: Math.floor(Math.min(gapMs, phaseMaxAge(phase, input.warming)) / input.warming.delayMs);
+			: Math.floor(Math.min(triggerGapMs, phaseMaxAge(phase, input.warming)) / input.warming.delayMs);
 
-	const withinTtl = input.warming.ttlMs !== undefined && gapMs <= input.warming.ttlMs;
 	const rescue =
 		warmerRan &&
 		input.warming.ttlMs !== undefined &&
 		input.warming.delayMs !== undefined &&
-		gapMs <= k * input.warming.delayMs + input.warming.ttlMs;
+		triggerGapMs <= k * input.warming.delayMs + input.warming.ttlMs;
 
 	const compactionBetween = input.between.some((entry) => entry.kind === "compaction");
 	const previous = input.previous;
@@ -205,7 +278,18 @@ export function liveness(input: LivenessInput): Liveness {
 	const cfAlive =
 		previous === undefined || compactionBetween || !sameModel
 			? readAliveNow
-			: readAliveNow || rescue || (input.shaping && withinTtl);
+			: readAliveNow || rescue || (input.shaping && withinWindow);
 
-	return { readAlive: readAliveNow, cfAlive, warmerRan, k, withinTtl, rescue, phase, gapMs };
+	return {
+		readAlive: readAliveNow,
+		cfAlive,
+		warmerRan,
+		k,
+		triggerGapMs,
+		responseGapMs,
+		withinWindow,
+		reportedCache: reportedCacheNow,
+		rescue,
+		phase,
+	};
 }
