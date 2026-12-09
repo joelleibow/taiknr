@@ -1,5 +1,4 @@
 import { expect, test } from "vitest";
-import type { ArchivedItem, ItemView } from "../../src/domain/archived-output.js";
 import {
 	attributeRefreshes,
 	type CacheWarmingMode,
@@ -116,32 +115,13 @@ function input(overrides: Partial<LivenessInput> = {}): LivenessInput {
 		sigma: 1_500,
 		carriedAny: true,
 		shaping: false,
+		committedSince: false,
+		userMessageBetween: true,
 		longestDeclaredTierMs: undefined,
 		warming: warming(),
 		...overrides,
 	};
 	return { ...merged, context: overrides.context ?? [assistant(), ...merged.between] };
-}
-
-/** One archived item whose fields a case overrides only where it cares. */
-function item(overrides: Partial<ArchivedItem> = {}): ArchivedItem {
-	return {
-		id: "a1b2c3d4",
-		toolName: "bash",
-		argsSummary: "{}",
-		isError: false,
-		stub: "[archived a1b2c3d4]",
-		rawText: "x".repeat(6000),
-		stubSize: 20,
-		outputSize: 1_500,
-		measured: false,
-		...overrides,
-	};
-}
-
-/** One item as one request sees it. */
-function view(overrides: Partial<ItemView> = {}): ItemView {
-	return { item: item(), eligible: true, mark: undefined, ...overrides };
 }
 
 test("E1 σ is the midpoint between what the epoch's first valid response found cached and everything it sent", () => {
@@ -312,8 +292,10 @@ test("E5 a streaming phase's cap is the streaming maximum age", () => {
 
 /**
  * One request's liveness at a response-to-response gap on a route whose longest declared tier is the
- * given one: a user message opened the run, *x* reads nothing and carries nothing, so the counterfactual
- * is alive only through the survival window's shaping term.
+ * given one: a user message opened the run and *x* reads nothing. A stub committed since *p*
+ * (`committedSince`) keeps the zero-read guard out and `carriedAny: false` keeps pi's warmer out, so the
+ * counterfactual is alive only through the survival window's shaping term. Liveness reads the two
+ * independently; in a session a committed stub is also carried, the path `A39` drives.
  */
 function windowCase(gapMs: number, longestDeclaredTierMs: number | undefined) {
 	return liveness(
@@ -322,6 +304,7 @@ function windowCase(gapMs: number, longestDeclaredTierMs: number | undefined) {
 			previous: previous({ timestampMs: 1_000 }),
 			between: [user(1_500)],
 			shaping: true,
+			committedSince: true,
 			carriedAny: false,
 			longestDeclaredTierMs,
 		}),
@@ -400,6 +383,7 @@ test("A6 a custom message that did not open the run leaves the window on the res
 				previous: previous({ timestampMs: 0 }),
 				between: [customMessage(60_000, "n1"), user(userAt)],
 				shaping: true,
+				committedSince: true,
 				carriedAny: true,
 				longestDeclaredTierMs: 3_600_000,
 			}),
@@ -437,6 +421,7 @@ test("A7 the survival window applies only on a route that has reported cache act
 				between: [user(1_500)],
 				context: overrides.context ?? [assistant({ usage: usage({ input: 1_000 }) }), user(1_500)],
 				shaping: true,
+				committedSince: true,
 				carriedAny: false,
 			}),
 		);
@@ -521,6 +506,132 @@ test("A7 the survival window applies only on a route that has reported cache act
 	expect(abortedBefore.cfAlive).toBe(false);
 });
 
+/**
+ * A38's one fixture: *p* (`a1`) recalled `["r1"]`, a user message at 1,500 ms sits between *p* and *x*,
+ * *x* at 2,000 ms reads nothing against σ 1,500 and carries nothing, and the warmer is off. Only a
+ * recall-only change to the tail of *p*'s own prompt lets that read of nothing pass, so a case states the
+ * entries before *p* that decide whether the change could reach back past *p*'s block.
+ */
+function tailCase(
+	overrides: {
+		read?: number;
+		committedSince?: boolean;
+		between?: readonly PathEntry[];
+		context?: readonly PathEntry[];
+		pRecalledIds?: readonly string[];
+		userMessageBetween?: boolean;
+	} = {},
+) {
+	const between = overrides.between ?? [user(1_500)];
+	return liveness(
+		input({
+			x: {
+				usage: usage({ input: 500, cacheRead: overrides.read ?? 0 }),
+				provider: "anthropic",
+				model: "opus-5",
+				timestampMs: 2_000,
+			},
+			previous: previous({ timestampMs: 1_000, recalledIds: overrides.pRecalledIds ?? ["r1"] }),
+			between,
+			context: overrides.context ?? [user(500, "u0"), assistant({ id: "a1", timestampMs: 1_000 }), ...between],
+			sigma: 1_500,
+			carriedAny: false,
+			shaping: true,
+			committedSince: overrides.committedSince ?? false,
+			userMessageBetween: overrides.userMessageBetween ?? true,
+		}),
+	);
+}
+
+test("A38 a read of nothing at a recall-only change to the tail of the previous prompt is cold inside the window", () => {
+	// *p* answered the message recall attached its block to, so the block sits at the tail of its prompt
+	// and a change there can cut behind nothing: a read of nothing means the taiknr-less request missed.
+	const cold = tailCase();
+	expect(cold.withinWindow).toBe(true);
+	expect(cold.cfAlive).toBe(false);
+
+	// A read of anything at all is not a miss, so the window keeps the counterfactual alive.
+	expect(tailCase({ read: 1 }).cfAlive).toBe(true);
+
+	// A stub committed since *p* cut behind the block, so a read of nothing proves nothing.
+	expect(tailCase({ committedSince: true }).cfAlive).toBe(true);
+
+	// A response after that user message sits behind *p*'s block, and a read of nothing reaches it.
+	const withResponse = [
+		user(500, "u0"),
+		assistant({ id: "a0", timestampMs: 700 }),
+		assistant({ id: "a1", timestampMs: 1_000 }),
+		user(1_500),
+	];
+	expect(tailCase({ context: withResponse }).cfAlive).toBe(true);
+
+	// A custom message there sits behind the block too.
+	const withCustom = [
+		user(500, "u0"),
+		customMessage(700, "c1"),
+		assistant({ id: "a1", timestampMs: 1_000 }),
+		user(1_500),
+	];
+	expect(tailCase({ context: withCustom }).cfAlive).toBe(true);
+
+	// A response a null edit omitted is not in *p*'s prompt at all, so the block is still at its tail.
+	const withOmittedResponse = [
+		user(500, "u0"),
+		assistant({ id: "a0", timestampMs: 700, omitted: true }),
+		assistant({ id: "a1", timestampMs: 1_000 }),
+		user(1_500),
+	];
+	expect(tailCase({ context: withOmittedResponse }).cfAlive).toBe(false);
+
+	// An entry that is not a message never entered *p*'s prompt.
+	const withOther: PathEntry[] = [
+		user(500, "u0"),
+		{ kind: "other", id: "o1" },
+		assistant({ id: "a1", timestampMs: 1_000 }),
+		user(1_500),
+	];
+	expect(tailCase({ context: withOther }).withinWindow).toBe(true);
+	expect(tailCase({ context: withOther }).cfAlive).toBe(false);
+
+	// *p*'s own entry found by its id whether or not a null edit omitted it.
+	const pOmitted = [user(500, "u0"), assistant({ id: "a1", timestampMs: 1_000, omitted: true }), user(1_500)];
+	expect(tailCase({ context: pOmitted }).withinWindow).toBe(true);
+	expect(tailCase({ context: pOmitted }).cfAlive).toBe(false);
+
+	// *p* not on the path: nothing shows what *p*'s prompt ended with, so the charge stands.
+	const pAbsent = [
+		assistant({ id: "a0", timestampMs: 300, usage: usage({ input: 100, cacheRead: 1_000 }) }),
+		user(500, "u0"),
+		user(1_500),
+	];
+	expect(tailCase({ context: pAbsent }).cfAlive).toBe(true);
+
+	// *p* recalled nothing, so *x*'s new block rides a message *p* never sent.
+	const noneWithResponse = [
+		user(500, "u0"),
+		assistant({ id: "a0", timestampMs: 700 }),
+		assistant({ id: "a1", timestampMs: 1_000 }),
+		user(1_500),
+	];
+	expect(tailCase({ context: noneWithResponse, pRecalledIds: [] }).cfAlive).toBe(false);
+
+	// *p* recalled nothing and no user message opened the round, so nothing moved *x*'s block.
+	const noneBehindTool = [
+		user(500, "u0"),
+		assistant({ id: "a0", timestampMs: 700 }),
+		assistant({ id: "a1", timestampMs: 1_000 }),
+		toolResult(1_500),
+	];
+	expect(
+		tailCase({
+			context: noneBehindTool,
+			between: [toolResult(1_500)],
+			pRecalledIds: [],
+			userMessageBetween: false,
+		}).cfAlive,
+	).toBe(true);
+});
+
 test("E7 a rescue is a warmer that ran with the gap inside its refreshes plus the lifetime", () => {
 	const result = liveness(input({ previous: previous({ timestampMs: 1_000 }), between: [user(1_001)] }));
 
@@ -565,6 +676,7 @@ test("E8 the counterfactual is alive on a shaped prompt inside the survival wind
 		input({
 			x: { ...input().x, usage: usage({ cacheRead: 0, input: 2_000 }) },
 			shaping: true,
+			committedSince: true,
 			carriedAny: false,
 		}),
 	);
@@ -629,10 +741,8 @@ test("a cacheWarm entry followed by an otherMessage is in replaysP", () => {
 	expect(replaysX).toEqual([]);
 });
 
-test("shaping is true when a carried view was stubbed at this turn", () => {
-	const views = [view({ item: item({ stubbedAtTurn: 7 }) })];
-
-	expect(shaping({ views, turnOrdinal: 7, xRecalledIds: [], pRecalledIds: [], userMessageBetween: false })).toBe(true);
+test("shaping is true when an item was committed since the previous request", () => {
+	expect(shaping({ committedSince: true, xRecalledIds: [], pRecalledIds: [], userMessageBetween: false })).toBe(true);
 });
 
 test("A9 the recall block moved only when a non-empty unchanged list crosses a user message", () => {
@@ -642,35 +752,25 @@ test("A9 the recall block moved only when a non-empty unchanged list crosses a u
 	expect(recallBlockMoved({ pRecalledIds, xRecalledIds: ["a2", "a1"], userMessageBetween: true })).toBe(false);
 	expect(recallBlockMoved({ pRecalledIds: [], xRecalledIds: [], userMessageBetween: true })).toBe(false);
 	expect(recallBlockMoved({ pRecalledIds, xRecalledIds: ["a1", "a2"], userMessageBetween: true })).toBe(true);
-	expect(
-		shaping({ views: [], turnOrdinal: 7, xRecalledIds: ["a1", "a2"], pRecalledIds, userMessageBetween: true }),
-	).toBe(true);
-});
-
-test("A10 a user message between two requests that recalled nothing is not a shaping boundary", () => {
-	expect(shaping({ views: [], turnOrdinal: 7, xRecalledIds: [], pRecalledIds: [], userMessageBetween: true })).toBe(
-		false,
+	expect(shaping({ committedSince: false, xRecalledIds: ["a1", "a2"], pRecalledIds, userMessageBetween: true })).toBe(
+		true,
 	);
 });
 
+test("A10 a user message between two requests that recalled nothing is not a shaping boundary", () => {
+	expect(shaping({ committedSince: false, xRecalledIds: [], pRecalledIds: [], userMessageBetween: true })).toBe(false);
+});
+
 test("shaping is true when the two ordered recalled lists differ", () => {
-	expect(
-		shaping({ views: [], turnOrdinal: 7, xRecalledIds: ["a1"], pRecalledIds: [], userMessageBetween: false }),
-	).toBe(true);
+	expect(shaping({ committedSince: false, xRecalledIds: ["a1"], pRecalledIds: [], userMessageBetween: false })).toBe(
+		true,
+	);
 });
 
 test("shaping is false when nothing was stubbed this turn and the lists match", () => {
-	const views = [view({ item: item({ stubbedAtTurn: 6 }) })];
-
 	expect(
-		shaping({ views, turnOrdinal: 7, xRecalledIds: ["a1"], pRecalledIds: ["a1"], userMessageBetween: false }),
+		shaping({ committedSince: false, xRecalledIds: ["a1"], pRecalledIds: ["a1"], userMessageBetween: false }),
 	).toBe(false);
-});
-
-test("shaping ignores a view that is not carried", () => {
-	const views = [view({ item: item({ stubbedAtTurn: 7 }), eligible: false })];
-
-	expect(shaping({ views, turnOrdinal: 7, xRecalledIds: [], pRecalledIds: [], userMessageBetween: false })).toBe(false);
 });
 
 test("the modelKey separates the provider from the model", () => {

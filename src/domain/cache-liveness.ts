@@ -1,4 +1,3 @@
-import { committedSinceLastResponse, type ItemView } from "./archived-output.js";
 import { isMessageEntry, type PathEntry } from "./path-entry.js";
 import type { PreviousRequest } from "./request-facts.js";
 import { isValidResponse, prompt, type Usage } from "./usage.js";
@@ -47,6 +46,10 @@ export interface LivenessInput {
 	sigma: number | undefined;
 	carriedAny: boolean;
 	shaping: boolean;
+	/** Whether an item was committed since the asking response, which cuts behind *p*'s own block. */
+	committedSince: boolean;
+	/** Whether a user message sits between *p* and *x*, the message recall attaches a new block to. */
+	userMessageBetween: boolean;
 	/** The larger cache lifetime the model declares, or nothing when it declares neither tier. */
 	longestDeclaredTierMs: number | undefined;
 	warming: WarmingAnswers;
@@ -115,17 +118,15 @@ export function recallBlockMoved(input: {
 /**
  * Whether a request is a prompt-shaping boundary: an item committed since the asking response, a recall
  * block whose ordered ids differ from the previous request's, or a block that moved onto a new user
- * message. Read before the turn ordinal's bump.
+ * message. Its caller works `committedSince` out before the turn ordinal's bump.
  */
 export function shaping(input: {
-	views: readonly ItemView[];
-	turnOrdinal: number;
+	committedSince: boolean;
 	xRecalledIds: readonly string[];
 	pRecalledIds: readonly string[];
 	userMessageBetween: boolean;
 }): boolean {
-	const committedSince = input.views.some((view) => committedSinceLastResponse(view, input.turnOrdinal));
-	if (committedSince) return true;
+	if (input.committedSince) return true;
 	const moved = recallBlockMoved({
 		pRecalledIds: input.pRecalledIds,
 		xRecalledIds: input.xRecalledIds,
@@ -225,6 +226,27 @@ function routeReportedCache(x: LivenessInput["x"], context: readonly PathEntry[]
 }
 
 /**
+ * Whether the only change between *p* and *x* that reaches *p*'s own prompt is the recall block at its
+ * tail: either *p* recalled nothing and a user message opened the round, so *x*'s block rides a message
+ * *p* never sent, or the latest message entry before *p*'s own entry is a user message, so *p*'s prompt
+ * ended with the message recall attached its block to. An entry a null edit omitted is out of *p*'s
+ * prompt and is skipped, and a non-message entry never entered it. With no message entry before *p*,
+ * nothing shows what *p*'s prompt ended with, so the charge stands.
+ */
+function recallEditAtTail(
+	context: readonly PathEntry[],
+	previous: PreviousRequest | undefined,
+	userMessageBetween: boolean,
+): boolean {
+	if (previous === undefined) return false;
+	if (previous.recalledIds.length === 0 && userMessageBetween) return true;
+	// *p*'s own entry is found by its id alone: a later omission changes what *x* carries, not what *p* sent.
+	const index = context.findIndex((entry) => entry.id === previous.entryId);
+	if (index === -1) return false;
+	return context.slice(0, index).findLast(isMessageEntry)?.kind === "user";
+}
+
+/**
  * Design §4.4a's one rule: the six warmer conditions, *k*, the lifetime, the rescue, and the two
  * livenesses, with the survival window standing in for the requested tier's inside a shaping boundary.
  */
@@ -275,10 +297,16 @@ export function liveness(input: LivenessInput): Liveness {
 	const previous = input.previous;
 	const sameModel =
 		previous !== undefined && previous.provider === input.x.provider && previous.model === input.x.model;
+	// A read of nothing proves the taiknr-less request missed only when a change behind *p*'s own block
+	// could explain it: a stub committed since *p*, or an edit that reached behind the block's message.
+	const tailZeroRead =
+		input.x.usage.cacheRead === 0 &&
+		!input.committedSince &&
+		recallEditAtTail(input.context, previous, input.userMessageBetween);
 	const cfAlive =
 		previous === undefined || compactionBetween || !sameModel
 			? readAliveNow
-			: readAliveNow || rescue || (input.shaping && withinWindow);
+			: readAliveNow || rescue || (input.shaping && withinWindow && !tailZeroRead);
 
 	return {
 		readAlive: readAliveNow,

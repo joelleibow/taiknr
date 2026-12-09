@@ -1,4 +1,10 @@
-import { type ArchivedItem, type ItemView, isCarried, itemViews } from "../domain/archived-output.js";
+import {
+	type ArchivedItem,
+	committedSinceLastResponse,
+	type ItemView,
+	isCarried,
+	itemViews,
+} from "../domain/archived-output.js";
 import {
 	attributeRefreshes,
 	liveness,
@@ -104,9 +110,11 @@ export function applyModelResponse(intake: ResponseIntake, deps: ApplyModelRespo
 		// Only a user message moves the recall block: recall attaches it to the latest user message, and a
 		// custom message opens no round (design §4.4, §4.5). Worked out once, before either reader.
 		const userMessageBetween = stretch.some((entry) => entry.kind === "user");
+		// The ordinal is this response's to read before the bump, and each view is asked through the
+		// closure: `views.some(committedSinceLastResponse)` would hand the item's index over as the turn.
+		const committedSince = views.some((view) => committedSinceLastResponse(view, state.turnOrdinal));
 		const shapingNow = shaping({
-			views,
-			turnOrdinal: state.turnOrdinal,
+			committedSince,
 			xRecalledIds: state.requestRecalledIds,
 			pRecalledIds: previous?.recalledIds ?? [],
 			userMessageBetween,
@@ -155,6 +163,8 @@ export function applyModelResponse(intake: ResponseIntake, deps: ApplyModelRespo
 			sigma,
 			carriedAny,
 			shaping: shapingNow,
+			committedSince,
+			userMessageBetween,
 			longestDeclaredTierMs:
 				resolved === undefined ? undefined : deps.cacheWarming.longestDeclaredTierMs(resolved.model),
 			warming: {

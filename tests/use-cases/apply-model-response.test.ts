@@ -746,6 +746,75 @@ test("A2 the use case reads the survival window from the model's longest declare
 	expect(windowCase(undefined)).toBe(0);
 });
 
+/**
+ * A39's one fixture: *p* `r1` asked with 10,000 tokens cached, a user message opened the run 59 s later,
+ * and *x* `r2` at 61,000 ms reads nothing of its 10,100-token prompt against σ 3,000. `'behind'` and
+ * `'newBlock'` put a response and a tool result before *p*, so *p*'s prompt held a message after the one
+ * recall attached its block to. A case states whether *p* recalled the carried item and whether this turn
+ * committed its stub.
+ */
+function zeroReadCase(kind: "tail" | "newBlock" | "behind" | "stub") {
+	const stubbed = kind === "stub";
+	const earlier = kind === "behind" || kind === "newBlock";
+	const r1 = assistant("r1", usageOf({ input: 100, output: 50, cacheRead: 10_000, cacheWrite: 0 }));
+	const path = [
+		userMessage("u1", 500),
+		...(earlier
+			? [
+					assistant("r0", usageOf({ input: 100, output: 50, cacheRead: 9_000, cacheWrite: 0 }), {
+						timestampMs: 700,
+					}),
+					toolResult("t0", 800),
+				]
+			: []),
+		r1,
+		userMessage("u2", 60_000),
+		assistant("r2", usageOf({ input: 10_100, output: 20, cacheRead: 0, cacheWrite: 0 }), {
+			timestampMs: 61_000,
+		}),
+	];
+	// *p* recalled the carried item beside its own 20-token stub, so its block is the tail of its prompt.
+	const recalled = kind === "tail" || kind === "behind" ? ["a1"] : [];
+	const heldBack = kind === "newBlock" ? 1_480 : stubbed ? 0 : -20;
+	const carried = item("a1", { outputSize: 1_500, stubSize: 20, stubbedAtTurn: stubbed ? 5 : 1 });
+	const state = seeded({
+		turnOrdinal: 5,
+		previousRequest: previousOf(r1, { recalledIds: recalled, heldBack }),
+		requestRecalledIds: kind === "newBlock" ? ["a1"] : [],
+		sigma: new Map([[modelKey(PROVIDER, MODEL_ID), 3_000]]),
+	});
+	const { conversation, deps } = harness(state, { path });
+
+	applyModelResponse({ entryId: "r2", items: [carried], eligibleIds: new Set(["a1"]), placement: null }, deps);
+
+	return conversation.current().round;
+}
+
+test("A39 a read of nothing inside the window is charged unless only the tail of the previous prompt changed", () => {
+	// *p*'s block sat at the tail of its prompt and *x* read none of it, so the taiknr-less request
+	// missed: no rewrite is charged and the withheld tokens bill at the input rate the request paid.
+	const tail = zeroReadCase("tail");
+	expect(tail.rewriteDollars).toBe(0);
+	expect(tail.stubSavingDollars).toBeCloseTo((1_480 * 3) / 1e6, 12);
+
+	// *p* recalled nothing and *x*'s own block arrived on a message *p* never sent: the same.
+	const newBlock = zeroReadCase("newBlock");
+	expect(newBlock.rewriteDollars).toBe(0);
+	expect(newBlock.stubSavingDollars).toBeCloseTo((1_480 * 3) / 1e6, 12);
+
+	// A response and a tool result sat after *p*'s user message, so a read of nothing still reached that
+	// response: the rewrite is charged, 10,100 − 20 − (0 + 1,480) = 8,600 tokens from the 3.0 input rate
+	// to the 0.3 read rate, and the withheld tokens are priced at the read rate.
+	const behind = zeroReadCase("behind");
+	expect(behind.rewriteDollars).toBeCloseTo((8_600 * (3 - 0.3)) / -1e6, 12);
+	expect(behind.stubSavingDollars).toBeCloseTo((1_480 * 0.3) / 1e6, 12);
+
+	// This turn committed the stub, so a read of nothing proves nothing: 10,100 + 0 − (0 + 1,480) = 8,620.
+	const stub = zeroReadCase("stub");
+	expect(stub.rewriteDollars).toBeCloseTo((8_620 * (3 - 0.3)) / -1e6, 12);
+	expect(stub.stubSavingDollars).toBeCloseTo((1_480 * 0.3) / 1e6, 12);
+});
+
 test("a rewrite on a route that bills its misses as input is charged at the input rate", () => {
 	const asking = assistant("r1", usageOf({ input: 2_998, output: 2_589, cacheRead: 108_381, cacheWrite: 0 }));
 	const answered = assistant("r2", usageOf({ input: 12_387, output: 245, cacheRead: 15_434, cacheWrite: 0 }), {

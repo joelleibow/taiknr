@@ -4,6 +4,7 @@ import {
 	asArchivedItem,
 	buildStub,
 	census,
+	committedSinceLastResponse,
 	cutToUnits,
 	excerptOf,
 	itemViews,
@@ -283,6 +284,24 @@ function item(overrides: Partial<ArchivedItem> = {}): ArchivedItem {
 		...overrides,
 	};
 }
+
+test("an item carried and stamped at this turn was committed since the last response", () => {
+	const view = { item: item({ stubbedAtTurn: 7 }), eligible: true, mark: undefined };
+
+	expect(committedSinceLastResponse(view, 7)).toBe(true);
+});
+
+test("an item stamped at an earlier turn was not committed since the last response", () => {
+	const view = { item: item({ stubbedAtTurn: 6 }), eligible: true, mark: undefined };
+
+	expect(committedSinceLastResponse(view, 7)).toBe(false);
+});
+
+test("an item that is not carried was not committed since the last response", () => {
+	const view = { item: item({ stubbedAtTurn: 7 }), eligible: false, mark: undefined };
+
+	expect(committedSinceLastResponse(view, 7)).toBe(false);
+});
 
 test("itemViews joins each store item with its eligibility and its mark, and views nothing the store lacks", () => {
 	const mark = { turn: 3, recalledTurns: 1 };
