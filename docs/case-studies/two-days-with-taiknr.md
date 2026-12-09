@@ -10,6 +10,8 @@ That's six conversations and 252 subagent runs, or 550 rounds and 12,933 request
 
 The dollars below are the figures that version recorded. Its cache-liveness rule used pi's requested cache tier at a prompt-shaping boundary and had no survival-window fallback when pi declared no tier. That rule could miss cache rewrites, so the $182.06 saving and the other savings figures may be high. They have not been recalculated under the [survival-window rule](../adr/0017-price-cache-rewrites-with-a-survival-window.md).
 
+The [addendum](two-days-with-taiknr-addendum.md) has the Gemini API audit, the replay across every taiknr session, and the limits on both. It does not re-run this two-day window.
+
 ## Five words first
 
 - A **request** is one call to the model. An agent makes a lot of them: every tool it runs means another request to read the result.

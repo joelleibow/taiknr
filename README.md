@@ -53,7 +53,7 @@ Over two days of my ordinary work, taiknr's accounting at the time reported $182
 
 Those figures came from the earlier cache-liveness rule, which could miss rewrites. The $182 may overstate the saving under the [survival-window rule](docs/adr/0017-price-cache-rewrites-with-a-survival-window.md); no revised total has been computed.
 
-[Two days with taiknr](docs/case-studies/two-days-with-taiknr.md) has the charts, the rounds that lost money, and what the numbers can and can't tell you.
+[Two days with taiknr](docs/case-studies/two-days-with-taiknr.md) has the charts, the rounds that lost money, and what the numbers can and can't tell you. The [addendum](docs/case-studies/two-days-with-taiknr-addendum.md) shows where those figures went wrong, what the Gemini API audit found, and what changed in a 2,410-session replay.
 
 ## Is it new
 
