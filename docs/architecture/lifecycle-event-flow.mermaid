@@ -1,0 +1,15 @@
+%% Lifecycle event flow: a stub, a request, session records and a footer row.
+flowchart LR
+    pi["Pi Host"] -->|lifecycle events| handlers["Pi Event Handlers"]
+    handlers -->|Pi DTOs| adapters["Infra Adapters"]
+    adapters -->|domain contracts| usecases["Use Cases & Domain"]
+    usecases -->|one state, replaced whole| state[("Conversation State")]
+    adapters -->|context_edit + custom entries| session[("Pi Session Branch")]
+    usecases -->|round record, previous request, summary entry| session
+    adapters -->|"task, stubs, excerpts, summary"| jev["Decision Classifier (Jev)"]
+    adapters -->|"conversation text"| summarizer["Summarizer, opt-in"]
+    usecases -->|figure set + indicator| displays["Display Port"]
+    displays --> jefferson["Jefferson Variables"]
+    jefferson -->|renders its rows in| footer[("Pi Terminal Footer")]
+    pi -->|/taiknr session| command["Command"]
+    command -->|one report| user[("User")]

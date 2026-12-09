@@ -140,7 +140,7 @@ Every figure comes from pi's own persisted numbers, and none is a tokenizer's gu
 - `sizesEstimated`: how many still carry pi's estimate.
 - `stubActiveTurns`: the average number of turns a committed stub stays in use before a compaction ends it.
 - `stubSavingDollars`: what the stubs saved, at the rate each request really paid.
-- `rewriteDollars`: the cache writes taiknr caused, less the cache refreshes its stubs spared. It is signed.
+- `rewriteDollars`: the cache writes taiknr caused, less the cache refreshes its stubs spared. It is signed. [The survival window](#the-survival-window-behind-rewrite-pricing) is one way the counterfactual cache can count as alive.
 - `recallDollars`: what recall's block cost beyond a request that carried none. It is at most 0.
 - `savingDollars`: the three added: the stub saving, less rewrites caused, less recall's cost.
 - `spendDollars`: taiknr's own decision and summary calls, as the providers reported them.
@@ -157,15 +157,45 @@ The totals aren't since-start any more. They're folded from taiknr's own entries
 
 Nothing is clamped, so `savingDollars` reads negative whenever recall and the rewrites cost more than the stubs saved. The terms that pull it down are recall's block, billed as input or written at the write rate, and the recalling turn's rewrite. Both are set against withheld text priced at the rate the request paid. taiknr's own classifier and summarizer calls are not in it: they're `spendDollars`. A negative reading is the figure working, not a fault, and no session is promised a non-negative one. `decisionThreshold` is the lever: raising it recalls fewer outputs, which shrinks the block.
 
+### The survival window behind rewrite pricing
+
+Taiknr decides whether the cache would have survived without its edits before it prices the stub saving and the rewrite. For two responses of the same provider and model with no compaction between them, the taiknr-less cache counts as alive when the current response's cache read exceeds the model's inferred liveness threshold, when pi's warmer would have rescued it, or when a prompt-shaping boundary falls inside the survival window. With no previous request, a model switch or a compaction between the responses, the current read alone decides.
+
+A prompt-shaping boundary is a stub committed since the previous response, a changed ordered recall-id list, or the same non-empty ordered list moved onto a newer user message. The moved block matters because it changes the prefix after the old user message even though its contents and order did not change. Rewrite pricing and recall-block pricing share that moved-block test.
+
+The survival window is the longer of the short and long cache lifetimes pi declares for the model, or five minutes when pi declares neither. It runs from the previous response's session-entry timestamp to the current response's, including the exact endpoint. A negative or unparseable gap falls outside it. Pi's warmer keeps its own requested lifetime and measures from the previous response to the message that triggered the request, so the five-minute fallback never invents a warmer rescue or an avoided-refresh credit.
+
+The window also needs evidence that the route caches. The current response, or an earlier valid response of the same provider and model in its context, must have reported a cache read or write above zero. An earlier response omitted from later context still counts, because omission changes what later requests carry, not what the provider reported. A route that has never reported cache activity uses the current response's read alone. A read above the liveness threshold counts as alive at any gap, even outside the window.
+
+Pi's per-response `Cache miss` notice and `/session`'s `Cache Re-billed` count all the prefix tokens the provider billed again. `rewriteDollars`' rewrite charge is taiknr's share of that same cost, not spend to add on top of pi's total. The token counts can differ because taiknr adjusts for withheld and unread recall tokens, applies its own liveness and model boundaries, and reprices its share at catalog rates scaled to persisted cost; pi uses its own baseline, noise floor and blended paid rate. [ADR 0017's Context](adr/0017-price-cache-rewrites-with-a-survival-window.md#context) works an example where taiknr charges $0.5988 against pi's roughly $0.599 and lists every difference.
+
+### What a resume or `/tree` restores
+
+A settlement that holds a previous request writes a `taiknr-previous-request` entry holding that response's assistant entry id, ordered recalled ids, recall-block placement and signed held-back count. On a session start or `/tree`, taiknr selects the restored path's last assistant entry that carries usage with no refused count or cost and takes the newest well-formed predecessor entry with exactly that response's id on the same path. The assistant entry supplies the response's other facts. Taiknr never searches the whole file for a match and never scans back to an older response.
+
+A rebuilt predecessor makes the first post-restore request eligible for the usual model, compaction and cache-liveness rules and for recall-block pricing. It carries no thinking level, so it earns no hypothetical warmer rescue or avoided-refresh credit. Persisted cache-warm entries still price normally, and a warmer that pi continues across `/reload` without a persisted entry earns no credit. Until taiknr applies another response, `tokensHeldBackTurn` is the rebuilt request's stored count, including a negative count.
+
+No well-formed on-path match means no predecessor. The first post-restore request then charges no rewrite, silently. That covers a session written before these entries existed, a run that never settled, a `/tree` jump onto the previous response itself or a non-final response, a failed entry write, changed ids in a fork or clone, and entries that all fail validation. A malformed newer duplicate does not hide an earlier well-formed match. A failed append throws when it happens; the later restore's under-charge has no warning or counter. [ADR 0018](adr/0018-persist-the-previous-request-for-restore-pricing.md) records the schema, write order and accepted loss.
+
+### Counterfactual limits
+
 The dollars are a counterfactual, priced per request. The text a stub kept off a request is priced at that request's own rate, and scaled to the cost pi persisted for it. What a taiknr-less pi would have paid to refresh its cache is credited. So the figure says what that one request would have cost without taiknr, not what the whole conversation would have. A request whose counterfactual prompt is over pi's compaction threshold is priced like any other, though a taiknr-less conversation would have compacted there. Three things bias the figure, in known directions and unknown sizes: a provider outside the catalog's rates, a cost tier the smaller request avoided, and a cache read that covered only part of the prefix.
 
-The saving errs in four named places, and none is corrected. It runs conservative in three:
+The saving has known errors in both directions, and none is corrected. It runs conservative in three:
 
 - A compaction request taiknr makes cheaper isn't counted.
 - Refreshes a model switch ended aren't credited.
 - A round start whose prefix taiknr left unchanged can still read less than the whole previous prompt.
 
 It runs high in one: a metadata-only cache loss at a prompt-shaping boundary is charged to taiknr.
+
+Three more cases do not give the net saving one direction:
+
+- A missing or malformed predecessor entry leaves the first post-restore rewrite at $0, which overstates that term. The no-predecessor rule can also lower the stub saving, so the net is not guaranteed to run high.
+- The survival window can charge while the cache was cold or leave a live cache uncharged. [ADR 0017](adr/0017-price-cache-rewrites-with-a-survival-window.md) gives the measured two-way error counts and names the unmeasured routes.
+- If a route that reported cache activity stops caching mid-session, its earlier activity can keep the survival window open. That can overcharge the rewrite while also pricing the stub saving at the read rate rather than the request's miss rate.
+
+### The decision indicator
 
 `$taiknr.recallRunning` reads `deciding` while a scoring runs, with `$taiknr.recallIds` beside it, and `idle` with 0 once it ends. The pair is pushed when a scoring starts and when it ends, so it flashes rather than ticks. It holds for as long as the scoring runs, up to `classifierTimeoutMs`, and no elapsed time is published. A summary never moves it.
 

@@ -26,7 +26,7 @@ Every setting, and what each one changes, is in [Advanced configuration](docs/co
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/request-shape-dark.svg">
-  <img alt="Two rows of blocks. Without taiknr, each request carries your messages and every tool output in full. With taiknr, each settled output is a thin one-line stub, so the front of the request stays byte-identical and cacheable, and the one output your new message needs comes back at the tail for that turn only." src="docs/images/request-shape-light.svg" width="720">
+  <img alt="Two rows of blocks. Without taiknr, each request carries your messages and every tool output in full. With taiknr, each settled output is a thin one-line stub, so the front of the request stays byte-identical and can reuse a provider cache that is still alive, and the one output your new message needs comes back at the tail for that turn only." src="docs/images/request-shape-light.svg" width="720">
 </picture>
 
 An agent's prompt is monotonic. Every file it read, every test run, every four-hundred-line grep goes in. Nothing comes out until pi compacts the conversation. The model read that output once. You pay for it on every request after.
@@ -37,7 +37,7 @@ taiknr does two things about that.
 
 **Needed outputs come back.** When you send a message, a small, cheap model reads the stubs and picks the outputs your message needs. Those go back in full, at the end of your message, for that turn only.
 
-Why the end, and why only one turn? The cache. Providers cache the front of a prompt, and reading it again costs a fraction, as long as the front hasn't changed. So taiknr never touches a settled stub, and recall only goes at the very end, after everything the cache holds. The front stays byte-identical. The cache keeps hitting.
+Why the end, and why only one turn? The cache. Providers cache the front of a prompt, and reading it again costs a fraction while that cache is alive and the front hasn't changed. So taiknr never touches a settled stub, and recall only goes at the very end, after everything the cache holds. The front stays byte-identical, which preserves reuse but cannot keep an expired cache alive. For pricing, the response's own cache read and pi's warmer rescue can count the cache as alive. A prompt-shaping boundary can also count inside a survival window: the longest cache lifetime pi declares for the model, or five minutes when pi declares none, on a route that has reported cache activity. [How taiknr works](docs/how-it-works.md#the-survival-window-behind-rewrite-pricing) has the whole rule.
 
 The whole design, with apologies to Tim Peters:
 
@@ -49,7 +49,9 @@ The whole design, with apologies to Tim Peters:
 
 ## Does it pay
 
-Over two days of my ordinary work, taiknr saved $182 on work that would have cost $784. That's 23%, across six conversations and 252 subagent runs. The stubs earned $261. Cache rewrites and recall gave back $79. The model that decides what to recall cost 73 cents for the whole two days.
+Over two days of my ordinary work, taiknr's accounting at the time reported $182 saved on work it priced at $784 without taiknr. That's 23%, across six conversations and 252 subagent runs. The stubs earned $261. Cache rewrites and recall gave back $79. The model that decides what to recall cost 73 cents for the whole two days.
+
+Those figures came from the earlier cache-liveness rule, which could miss rewrites. The $182 may overstate the saving under the [survival-window rule](docs/adr/0017-price-cache-rewrites-with-a-survival-window.md); no revised total has been computed.
 
 [Two days with taiknr](docs/case-studies/two-days-with-taiknr.md) has the charts, the rounds that lost money, and what the numbers can and can't tell you.
 
