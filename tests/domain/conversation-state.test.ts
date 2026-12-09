@@ -321,7 +321,7 @@ test("a start's restore drops the tally's pruned ids", () => {
 	expect(after.recalledTurns).toEqual({ a1: 2 });
 });
 
-test("a tree's restore keeps the file totals and the accrual and empties the previous request", () => {
+test("a tree's restore with no rebuilt predecessor keeps the file totals and the accrual and empties the previous request", () => {
 	const before = state({
 		turnOrdinal: 4,
 		openingKey: "p1",

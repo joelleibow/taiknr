@@ -392,7 +392,7 @@ test("a compaction prunes the dropped item, marks the kept one and leaves the li
 	expect(summary.current()).toEqual({ key: "old", text: "old text" });
 });
 
-test("a tree jump keeps the file totals and the accrual and empties the previous request", () => {
+test("a tree jump matching no predecessor entry keeps the file totals and the accrual and empties the previous request", () => {
 	const path = [user("u1"), assistant("r1", { input: 1_000, output: 10, cacheRead: 0, cacheWrite: 0, costTotal: 0 })];
 	const live = {
 		...emptyState(),
