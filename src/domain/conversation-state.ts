@@ -46,6 +46,7 @@ export type RestoredParts =
 			path: RoundRecord["path"] | undefined;
 			openingKey: string | undefined;
 			fileTotals: FileTotals;
+			previousRequest: PreviousRequest | undefined;
 	  }
 	| {
 			kind: "tree";
@@ -55,6 +56,7 @@ export type RestoredParts =
 			sigma: ReadonlyMap<string, number>;
 			path: RoundRecord["path"] | undefined;
 			openingKey: string | undefined;
+			previousRequest: PreviousRequest | undefined;
 	  }
 	| {
 			kind: "compact";
@@ -247,6 +249,7 @@ export function restored(state: ConversationState, parts: RestoredParts): Conver
 			fileTotals: parts.fileTotals,
 			turnOrdinal: parts.path?.turnOrdinal ?? 0,
 			recalledTurns: heldTally(parts.path?.recalledTurns ?? {}, parts.heldIds),
+			previousRequest: parts.previousRequest,
 		};
 	}
 	if (parts.kind === "tree") {
@@ -258,7 +261,7 @@ export function restored(state: ConversationState, parts: RestoredParts): Conver
 			openingKey: parts.openingKey,
 			turnOrdinal: parts.path?.turnOrdinal ?? 0,
 			recalledTurns: heldTally(parts.path?.recalledTurns ?? {}, parts.heldIds),
-			previousRequest: undefined,
+			previousRequest: parts.previousRequest,
 		};
 	}
 	return {

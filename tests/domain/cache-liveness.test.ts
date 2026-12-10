@@ -1,5 +1,4 @@
 import { expect, test } from "vitest";
-import type { ArchivedItem, ItemView } from "../../src/domain/archived-output.js";
 import {
 	attributeRefreshes,
 	type CacheWarmingMode,
@@ -8,6 +7,8 @@ import {
 	liveness,
 	modelKey,
 	readAlive,
+	recallBlockMoved,
+	SURVIVAL_WINDOW_FALLBACK_MS,
 	shaping,
 	sigmaFor,
 	type WarmingAnswers,
@@ -69,7 +70,7 @@ function compaction(firstKeptEntryId: string, id = "k1"): PathEntry {
 }
 
 /** The previous request as the state keeps it. */
-function previous(overrides: Partial<PreviousRequest> = {}): PreviousRequest {
+function previous(overrides: Partial<Omit<PreviousRequest, "origin">> = {}): PreviousRequest {
 	return {
 		entryId: "a1",
 		provider: "anthropic",
@@ -80,6 +81,7 @@ function previous(overrides: Partial<PreviousRequest> = {}): PreviousRequest {
 		heldBack: 1_480,
 		blockState: "cached",
 		recalledIds: [],
+		origin: "observed",
 		thinkingLevel: "off",
 		sigma: 1_500,
 		...overrides,
@@ -113,31 +115,13 @@ function input(overrides: Partial<LivenessInput> = {}): LivenessInput {
 		sigma: 1_500,
 		carriedAny: true,
 		shaping: false,
+		committedSince: false,
+		userMessageBetween: true,
+		longestDeclaredTierMs: undefined,
 		warming: warming(),
 		...overrides,
 	};
 	return { ...merged, context: overrides.context ?? [assistant(), ...merged.between] };
-}
-
-/** One archived item whose fields a case overrides only where it cares. */
-function item(overrides: Partial<ArchivedItem> = {}): ArchivedItem {
-	return {
-		id: "a1b2c3d4",
-		toolName: "bash",
-		argsSummary: "{}",
-		isError: false,
-		stub: "[archived a1b2c3d4]",
-		rawText: "x".repeat(6000),
-		stubSize: 20,
-		outputSize: 1_500,
-		measured: false,
-		...overrides,
-	};
-}
-
-/** One item as one request sees it. */
-function view(overrides: Partial<ItemView> = {}): ItemView {
-	return { item: item(), eligible: true, mark: undefined, ...overrides };
 }
 
 test("E1 σ is the midpoint between what the epoch's first valid response found cached and everything it sent", () => {
@@ -268,10 +252,28 @@ test("E4 the streaming phase earns no credit, so the warmer never ran there", ()
 	expect(result.warmerRan).toBe(false);
 });
 
-test("E5 the refresh count is the gap over the refresh delay, capped by the phase's maximum age", () => {
+test("A37 a tool run past the lifetime is streaming: no warmer, so no credit and no rescue", () => {
+	// The tool result opens no run, so the phase is streaming and no refresh is credited. Its 350,000 ms
+	// is past the 300,000 ms lifetime and inside five 60,000 ms refreshes plus that lifetime (600,000 ms),
+	// where an idle phase would have rescued the gap.
+	const result = liveness(
+		input({
+			x: { usage: usage({ cacheRead: 0, input: 2_000 }), provider: "anthropic", model: "opus-5", timestampMs: 351_000 },
+			previous: previous({ timestampMs: 1_000 }),
+			between: [toolResult(351_000)],
+			warming: warming({ mode: "streaming" }),
+		}),
+	);
+
+	expect(result.phase).toBe("streaming");
+	expect(result.warmerRan).toBe(false);
+	expect(result.rescue).toBe(false);
+});
+
+test("A8 E5 the refresh count is the trigger gap over the refresh delay, capped by the phase's maximum age", () => {
 	const result = liveness(input({ previous: previous({ timestampMs: 1_000 }), between: [user(1_000_000)] }));
 
-	expect(result.gapMs).toBe(999_000);
+	expect(result.triggerGapMs).toBe(999_000);
 	expect(result.k).toBe(5);
 });
 
@@ -288,26 +290,346 @@ test("E5 a streaming phase's cap is the streaming maximum age", () => {
 	expect(result.k).toBe(2);
 });
 
-test("E6 within the lifetime is the gap no longer than the provider's cache lifetime", () => {
-	expect(liveness(input({ previous: previous({ timestampMs: 1_000 }), between: [user(1_000)] })).withinTtl).toBe(true);
+/**
+ * One request's liveness at a response-to-response gap on a route whose longest declared tier is the
+ * given one: a user message opened the run and *x* reads nothing. A stub committed since *p*
+ * (`committedSince`) keeps the zero-read guard out and `carriedAny: false` keeps pi's warmer out, so the
+ * counterfactual is alive only through the survival window's shaping term. Liveness reads the two
+ * independently; in a session a committed stub is also carried, the path `A39` drives.
+ */
+function windowCase(gapMs: number, longestDeclaredTierMs: number | undefined) {
+	return liveness(
+		input({
+			x: { usage: usage({ input: 500 }), provider: "anthropic", model: "opus-5", timestampMs: 1_000 + gapMs },
+			previous: previous({ timestampMs: 1_000 }),
+			between: [user(1_500)],
+			shaping: true,
+			committedSince: true,
+			carriedAny: false,
+			longestDeclaredTierMs,
+		}),
+	);
+}
+
+test("A1 the survival window is 300,000 ms when pi declares no tier, and both ends of it are inside", () => {
+	expect(SURVIVAL_WINDOW_FALLBACK_MS).toBe(300_000);
+	expect(windowCase(299_000, undefined).withinWindow).toBe(true);
+	expect(windowCase(299_000, undefined).cfAlive).toBe(true);
+	expect(windowCase(300_000, undefined).withinWindow).toBe(true);
+	expect(windowCase(300_000, undefined).cfAlive).toBe(true);
+	expect(windowCase(301_000, undefined).withinWindow).toBe(false);
+	expect(windowCase(301_000, undefined).cfAlive).toBe(false);
 });
 
-test("E6 a gap longer than the lifetime is not within it", () => {
+test("A2 a route declaring a one-hour tier stays inside the window up to that hour", () => {
+	expect(windowCase(3_599_000, 3_600_000).withinWindow).toBe(true);
+	expect(windowCase(3_599_000, 3_600_000).cfAlive).toBe(true);
+	expect(windowCase(3_600_000, 3_600_000).withinWindow).toBe(true);
+	expect(windowCase(3_600_000, 3_600_000).cfAlive).toBe(true);
+	expect(windowCase(3_601_000, 3_600_000).withinWindow).toBe(false);
+	expect(windowCase(3_601_000, 3_600_000).cfAlive).toBe(false);
+});
+
+test("A3 a read above σ outranks the window, however long the gap", () => {
 	const result = liveness(
 		input({
+			x: { usage: usage({ cacheRead: 2_000 }), provider: "anthropic", model: "opus-5", timestampMs: 4_001_000 },
 			previous: previous({ timestampMs: 1_000 }),
-			between: [user(1_000_000)],
-			warming: warming({ ttlMs: 1_000 }),
+			between: [user(1_500)],
+			shaping: true,
 		}),
 	);
 
-	expect(result.withinTtl).toBe(false);
+	expect(result.withinWindow).toBe(false);
+	expect(result.readAlive).toBe(true);
+	expect(result.cfAlive).toBe(true);
 });
 
-test("E6 a route with no cache lifetime has no lifetime term", () => {
-	const result = liveness(input({ warming: warming({ ttlMs: undefined }) }));
+test("A4 the window rejects a gap that is negative or not a number", () => {
+	expect(windowCase(0, undefined).responseGapMs).toBe(0);
+	expect(windowCase(0, undefined).withinWindow).toBe(true);
+	expect(windowCase(-500, undefined).withinWindow).toBe(false);
+	expect(windowCase(-500, undefined).cfAlive).toBe(false);
 
-	expect(result.withinTtl).toBe(false);
+	const skewed = liveness(
+		input({
+			x: { usage: usage({ input: 500 }), provider: "anthropic", model: "opus-5", timestampMs: Number.NaN },
+			previous: previous({ timestampMs: 1_000 }),
+			shaping: true,
+			carriedAny: false,
+		}),
+	);
+
+	expect(Number.isNaN(skewed.responseGapMs)).toBe(true);
+	expect(skewed.withinWindow).toBe(false);
+	expect(skewed.cfAlive).toBe(false);
+});
+
+test("A5 no previous request closes the window", () => {
+	const none = liveness(input({ previous: undefined, x: { ...input().x, usage: usage({ cacheRead: 0 }) } }));
+
+	expect(none.withinWindow).toBe(false);
+	expect(none.cfAlive).toBe(false);
+});
+
+test("A6 a custom message that did not open the run leaves the window on the response-to-response gap", () => {
+	// *p* sits at 0 s, a non-omitted subagent notice at 60 s is the trigger, Joel's message opens the run
+	// at 3,659 s and *x* arrives at 3,660 s reading at or below σ: the warmer terms read the 60 s trigger
+	// gap, the window reads the 3,660 s response gap, and it has lapsed.
+	const run = (userAt: number, xAt: number) =>
+		liveness(
+			input({
+				x: { usage: usage({ input: 500 }), provider: "anthropic", model: "opus-5", timestampMs: xAt },
+				previous: previous({ timestampMs: 0 }),
+				between: [customMessage(60_000, "n1"), user(userAt)],
+				shaping: true,
+				committedSince: true,
+				carriedAny: true,
+				longestDeclaredTierMs: 3_600_000,
+			}),
+		);
+	const result = run(3_659_000, 3_660_000);
+
+	expect(result.triggerGapMs).toBe(60_000);
+	expect(result.responseGapMs).toBe(3_660_000);
+	expect(result.k).toBe(1);
+	expect(result.phase).toBe("idle");
+	expect(result.warmerRan).toBe(false);
+	expect(result.rescue).toBe(false);
+	expect(result.withinWindow).toBe(false);
+	expect(result.cfAlive).toBe(false);
+
+	// The same run 1,200 s after *p* is inside the hour, so the counterfactual is alive there.
+	const insideTheHour = run(1_199_000, 1_200_000);
+	expect(insideTheHour.withinWindow).toBe(true);
+	expect(insideTheHour.cfAlive).toBe(true);
+});
+
+test("A7 the survival window applies only on a route that has reported cache activity", () => {
+	// One fixture for every case: *x* reads nothing against σ 1,500, *p* reported no cache activity, and
+	// a user message at 1,500 ms opens the run, so only the survival window could keep *x* alive.
+	const reported = (overrides: { xCacheWrite?: number; context?: readonly PathEntry[] } = {}) =>
+		liveness(
+			input({
+				x: {
+					usage: usage({ input: 500, cacheWrite: overrides.xCacheWrite ?? 0 }),
+					provider: "anthropic",
+					model: "opus-5",
+					timestampMs: 2_000,
+				},
+				previous: previous({ timestampMs: 1_000, usage: usage({ input: 1_000 }) }),
+				between: [user(1_500)],
+				context: overrides.context ?? [assistant({ usage: usage({ input: 1_000 }) }), user(1_500)],
+				shaping: true,
+				committedSince: true,
+				carriedAny: false,
+			}),
+		);
+	const earlierRead = [
+		assistant({ id: "a0", timestampMs: 500, usage: usage({ input: 100, cacheRead: 1_000 }) }),
+		assistant({ usage: usage({ input: 1_000 }) }),
+		user(1_500),
+	];
+	const earlierReadOmitted = [
+		assistant({ id: "a0", timestampMs: 500, omitted: true, usage: usage({ input: 100, cacheRead: 1_000 }) }),
+		assistant({ usage: usage({ input: 1_000 }) }),
+		user(1_500),
+	];
+
+	// Nothing on the route has ever reported a cache read or write, so the request's own read decides.
+	const silent = reported();
+	expect(silent.reportedCache).toBe(false);
+	expect(silent.withinWindow).toBe(false);
+	expect(silent.cfAlive).toBe(false);
+
+	// An earlier response of the same provider and model read 1,000 cached tokens, so the route caches.
+	const reportedBefore = reported({ context: earlierRead });
+	expect(reportedBefore.reportedCache).toBe(true);
+	expect(reportedBefore.withinWindow).toBe(true);
+	expect(reportedBefore.cfAlive).toBe(true);
+
+	// Omission changes what later requests carry, not what the provider reported.
+	const omittedBefore = reported({ context: earlierReadOmitted });
+	expect(omittedBefore.reportedCache).toBe(true);
+	expect(omittedBefore.withinWindow).toBe(true);
+	expect(omittedBefore.cfAlive).toBe(true);
+
+	// *x*'s own cache write is enough, with nothing earlier reporting one.
+	const wrote = reported({ xCacheWrite: 1 });
+	expect(wrote.reportedCache).toBe(true);
+	expect(wrote.withinWindow).toBe(true);
+	expect(wrote.cfAlive).toBe(true);
+
+	// Only this provider and model's responses count, so another model's read says nothing about this
+	// route: a session that switched away from a caching model stays judged by its own reads.
+	const otherModel = reported({
+		context: [
+			assistant({ id: "a0", timestampMs: 500, model: "other-model", usage: usage({ input: 100, cacheRead: 1_000 }) }),
+			assistant({ usage: usage({ input: 1_000 }) }),
+			user(1_500),
+		],
+	});
+	expect(otherModel.reportedCache).toBe(false);
+	expect(otherModel.withinWindow).toBe(false);
+	expect(otherModel.cfAlive).toBe(false);
+
+	// Another provider's response does not count either.
+	const otherProvider = reported({
+		context: [
+			assistant({
+				id: "a0",
+				timestampMs: 500,
+				provider: "openrouter",
+				usage: usage({ input: 100, cacheRead: 1_000 }),
+			}),
+			assistant({ usage: usage({ input: 1_000 }) }),
+			user(1_500),
+		],
+	});
+	expect(otherProvider.reportedCache).toBe(false);
+
+	// An earlier response that is not valid reported nothing this route's cache can be inferred from.
+	const abortedBefore = reported({
+		context: [
+			assistant({
+				id: "a0",
+				timestampMs: 500,
+				stopReason: "aborted",
+				usage: usage({ input: 100, cacheRead: 1_000 }),
+			}),
+			assistant({ usage: usage({ input: 1_000 }) }),
+			user(1_500),
+		],
+	});
+	expect(abortedBefore.reportedCache).toBe(false);
+	expect(abortedBefore.withinWindow).toBe(false);
+	expect(abortedBefore.cfAlive).toBe(false);
+});
+
+/**
+ * A38's one fixture: *p* (`a1`) recalled `["r1"]`, a user message at 1,500 ms sits between *p* and *x*,
+ * *x* at 2,000 ms reads nothing against σ 1,500 and carries nothing, and the warmer is off. Only a
+ * recall-only change to the tail of *p*'s own prompt lets that read of nothing pass, so a case states the
+ * entries before *p* that decide whether the change could reach back past *p*'s block.
+ */
+function tailCase(
+	overrides: {
+		read?: number;
+		committedSince?: boolean;
+		between?: readonly PathEntry[];
+		context?: readonly PathEntry[];
+		pRecalledIds?: readonly string[];
+		userMessageBetween?: boolean;
+	} = {},
+) {
+	const between = overrides.between ?? [user(1_500)];
+	return liveness(
+		input({
+			x: {
+				usage: usage({ input: 500, cacheRead: overrides.read ?? 0 }),
+				provider: "anthropic",
+				model: "opus-5",
+				timestampMs: 2_000,
+			},
+			previous: previous({ timestampMs: 1_000, recalledIds: overrides.pRecalledIds ?? ["r1"] }),
+			between,
+			context: overrides.context ?? [user(500, "u0"), assistant({ id: "a1", timestampMs: 1_000 }), ...between],
+			sigma: 1_500,
+			carriedAny: false,
+			shaping: true,
+			committedSince: overrides.committedSince ?? false,
+			userMessageBetween: overrides.userMessageBetween ?? true,
+		}),
+	);
+}
+
+test("A38 a read of nothing at a recall-only change to the tail of the previous prompt is cold inside the window", () => {
+	// *p* answered the message recall attached its block to, so the block sits at the tail of its prompt
+	// and a change there can cut behind nothing: a read of nothing means the taiknr-less request missed.
+	const cold = tailCase();
+	expect(cold.withinWindow).toBe(true);
+	expect(cold.cfAlive).toBe(false);
+
+	// A read of anything at all is not a miss, so the window keeps the counterfactual alive.
+	expect(tailCase({ read: 1 }).cfAlive).toBe(true);
+
+	// A stub committed since *p* cut behind the block, so a read of nothing proves nothing.
+	expect(tailCase({ committedSince: true }).cfAlive).toBe(true);
+
+	// A response after that user message sits behind *p*'s block, and a read of nothing reaches it.
+	const withResponse = [
+		user(500, "u0"),
+		assistant({ id: "a0", timestampMs: 700 }),
+		assistant({ id: "a1", timestampMs: 1_000 }),
+		user(1_500),
+	];
+	expect(tailCase({ context: withResponse }).cfAlive).toBe(true);
+
+	// A custom message there sits behind the block too.
+	const withCustom = [
+		user(500, "u0"),
+		customMessage(700, "c1"),
+		assistant({ id: "a1", timestampMs: 1_000 }),
+		user(1_500),
+	];
+	expect(tailCase({ context: withCustom }).cfAlive).toBe(true);
+
+	// A response a null edit omitted is not in *p*'s prompt at all, so the block is still at its tail.
+	const withOmittedResponse = [
+		user(500, "u0"),
+		assistant({ id: "a0", timestampMs: 700, omitted: true }),
+		assistant({ id: "a1", timestampMs: 1_000 }),
+		user(1_500),
+	];
+	expect(tailCase({ context: withOmittedResponse }).cfAlive).toBe(false);
+
+	// An entry that is not a message never entered *p*'s prompt.
+	const withOther: PathEntry[] = [
+		user(500, "u0"),
+		{ kind: "other", id: "o1" },
+		assistant({ id: "a1", timestampMs: 1_000 }),
+		user(1_500),
+	];
+	expect(tailCase({ context: withOther }).withinWindow).toBe(true);
+	expect(tailCase({ context: withOther }).cfAlive).toBe(false);
+
+	// *p*'s own entry found by its id whether or not a null edit omitted it.
+	const pOmitted = [user(500, "u0"), assistant({ id: "a1", timestampMs: 1_000, omitted: true }), user(1_500)];
+	expect(tailCase({ context: pOmitted }).withinWindow).toBe(true);
+	expect(tailCase({ context: pOmitted }).cfAlive).toBe(false);
+
+	// *p* not on the path: nothing shows what *p*'s prompt ended with, so the charge stands.
+	const pAbsent = [
+		assistant({ id: "a0", timestampMs: 300, usage: usage({ input: 100, cacheRead: 1_000 }) }),
+		user(500, "u0"),
+		user(1_500),
+	];
+	expect(tailCase({ context: pAbsent }).cfAlive).toBe(true);
+
+	// *p* recalled nothing, so *x*'s new block rides a message *p* never sent.
+	const noneWithResponse = [
+		user(500, "u0"),
+		assistant({ id: "a0", timestampMs: 700 }),
+		assistant({ id: "a1", timestampMs: 1_000 }),
+		user(1_500),
+	];
+	expect(tailCase({ context: noneWithResponse, pRecalledIds: [] }).cfAlive).toBe(false);
+
+	// *p* recalled nothing and no user message opened the round, so nothing moved *x*'s block.
+	const noneBehindTool = [
+		user(500, "u0"),
+		assistant({ id: "a0", timestampMs: 700 }),
+		assistant({ id: "a1", timestampMs: 1_000 }),
+		toolResult(1_500),
+	];
+	expect(
+		tailCase({
+			context: noneBehindTool,
+			between: [toolResult(1_500)],
+			pRecalledIds: [],
+			userMessageBetween: false,
+		}).cfAlive,
+	).toBe(true);
 });
 
 test("E7 a rescue is a warmer that ran with the gap inside its refreshes plus the lifetime", () => {
@@ -349,11 +671,12 @@ test("E8 the counterfactual is alive on a rescue when the request's own read is 
 	expect(result.cfAlive).toBe(true);
 });
 
-test("E8 the counterfactual is alive on a shaped prompt inside the lifetime", () => {
+test("E8 the counterfactual is alive on a shaped prompt inside the survival window", () => {
 	const result = liveness(
 		input({
 			x: { ...input().x, usage: usage({ cacheRead: 0, input: 2_000 }) },
 			shaping: true,
+			committedSince: true,
 			carriedAny: false,
 		}),
 	);
@@ -418,26 +741,36 @@ test("a cacheWarm entry followed by an otherMessage is in replaysP", () => {
 	expect(replaysX).toEqual([]);
 });
 
-test("shaping is true when a carried view was stubbed at this turn", () => {
-	const views = [view({ item: item({ stubbedAtTurn: 7 }) })];
+test("shaping is true when an item was committed since the previous request", () => {
+	expect(shaping({ committedSince: true, xRecalledIds: [], pRecalledIds: [], userMessageBetween: false })).toBe(true);
+});
 
-	expect(shaping({ views, turnOrdinal: 7, xRecalledIds: [], pRecalledIds: [] })).toBe(true);
+test("A9 the recall block moved only when a non-empty unchanged list crosses a user message", () => {
+	const pRecalledIds = ["a1", "a2"];
+
+	expect(recallBlockMoved({ pRecalledIds, xRecalledIds: ["a1", "a2"], userMessageBetween: false })).toBe(false);
+	expect(recallBlockMoved({ pRecalledIds, xRecalledIds: ["a2", "a1"], userMessageBetween: true })).toBe(false);
+	expect(recallBlockMoved({ pRecalledIds: [], xRecalledIds: [], userMessageBetween: true })).toBe(false);
+	expect(recallBlockMoved({ pRecalledIds, xRecalledIds: ["a1", "a2"], userMessageBetween: true })).toBe(true);
+	expect(shaping({ committedSince: false, xRecalledIds: ["a1", "a2"], pRecalledIds, userMessageBetween: true })).toBe(
+		true,
+	);
+});
+
+test("A10 a user message between two requests that recalled nothing is not a shaping boundary", () => {
+	expect(shaping({ committedSince: false, xRecalledIds: [], pRecalledIds: [], userMessageBetween: true })).toBe(false);
 });
 
 test("shaping is true when the two ordered recalled lists differ", () => {
-	expect(shaping({ views: [], turnOrdinal: 7, xRecalledIds: ["a1"], pRecalledIds: [] })).toBe(true);
+	expect(shaping({ committedSince: false, xRecalledIds: ["a1"], pRecalledIds: [], userMessageBetween: false })).toBe(
+		true,
+	);
 });
 
 test("shaping is false when nothing was stubbed this turn and the lists match", () => {
-	const views = [view({ item: item({ stubbedAtTurn: 6 }) })];
-
-	expect(shaping({ views, turnOrdinal: 7, xRecalledIds: ["a1"], pRecalledIds: ["a1"] })).toBe(false);
-});
-
-test("shaping ignores a view that is not carried", () => {
-	const views = [view({ item: item({ stubbedAtTurn: 7 }), eligible: false })];
-
-	expect(shaping({ views, turnOrdinal: 7, xRecalledIds: [], pRecalledIds: [] })).toBe(false);
+	expect(
+		shaping({ committedSince: false, xRecalledIds: ["a1"], pRecalledIds: ["a1"], userMessageBetween: false }),
+	).toBe(false);
 });
 
 test("the modelKey separates the provider from the model", () => {
@@ -463,10 +796,11 @@ test("a custom message opens the run, so the phase is idle and the warmer did no
 	expect(result.warmerRan).toBe(false);
 });
 
-test("no previous request leaves the gap at 0", () => {
+test("A8 no previous request leaves the trigger gap at 0 and the response gap not a number", () => {
 	const result = liveness(input({ previous: undefined }));
 
-	expect(result.gapMs).toBe(0);
+	expect(result.triggerGapMs).toBe(0);
+	expect(Number.isNaN(result.responseGapMs)).toBe(true);
 });
 
 test("a WarmingPhase type names the two phases", () => {

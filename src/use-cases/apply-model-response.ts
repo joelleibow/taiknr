@@ -1,9 +1,16 @@
-import { type ArchivedItem, type ItemView, isCarried, itemViews } from "../domain/archived-output.js";
+import {
+	type ArchivedItem,
+	committedSinceLastResponse,
+	type ItemView,
+	isCarried,
+	itemViews,
+} from "../domain/archived-output.js";
 import {
 	attributeRefreshes,
 	liveness,
 	modelKey,
 	readAlive,
+	recallBlockMoved,
 	shaping,
 	sigmaFor,
 	warmingPhase,
@@ -21,7 +28,7 @@ import { gatePasses, measuredSize, measuredWrite } from "../domain/measurement-g
 import { catR, catS, scaleOf, xTerm, yTerm, zTerm } from "../domain/money-terms.js";
 import type { PathEntry } from "../domain/path-entry.js";
 import type { PreviousRequest } from "../domain/request-facts.js";
-import { carriesUsage, isValidResponse, prompt, type Usage } from "../domain/usage.js";
+import { carriesUsage, isValidResponse, prompt, refusedUsageField, type Usage } from "../domain/usage.js";
 import type { AppliedPlacement } from "./payload-cache.js";
 import type { CacheWarming, ConversationStateHolder, FailureNotifier, Pricing, SessionReader } from "./ports.js";
 
@@ -58,24 +65,6 @@ function between(path: readonly PathEntry[], previous: PreviousRequest | undefin
 	return path.slice(Math.max(start, 0), end);
 }
 
-/** The first count or cost in the usage that is not a finite, non-negative number. */
-function refusedField(usage: Usage): string | undefined {
-	const counts: [string, number | undefined][] = [
-		["input", usage.input],
-		["output", usage.output],
-		["cacheRead", usage.cacheRead],
-		["cacheWrite", usage.cacheWrite],
-		["cacheWrite1h", usage.cacheWrite1h],
-		["reasoning", usage.reasoning],
-		["costTotal", usage.costTotal],
-	];
-	for (const [name, value] of counts) {
-		if (value === undefined) continue;
-		if (!Number.isFinite(value) || value < 0) return name;
-	}
-	return undefined;
-}
-
 /** The single persisted tool result between the two responses, whose id names the item to measure. */
 function measuredEntryId(between: readonly PathEntry[]): string | undefined {
 	const results = between.filter((entry) => entry.kind === "toolResult" && !entry.omitted);
@@ -92,7 +81,7 @@ export function applyModelResponse(intake: ResponseIntake, deps: ApplyModelRespo
 	const path = deps.sessionReader.path();
 	const x = assistantOn(path, intake.entryId);
 	if (x === undefined) return;
-	const refused = refusedField(x.usage);
+	const refused = refusedUsageField(x.usage);
 	if (refused !== undefined) {
 		deps.invalidFact.notifyOnce(`taiknr refused a response's usage. source=turn_end field=${refused}`);
 		return;
@@ -118,11 +107,17 @@ export function applyModelResponse(intake: ResponseIntake, deps: ApplyModelRespo
 		const key = modelKey(x.provider, x.model);
 		const sigma = state.sigma.get(key);
 		const carriedAny = views.some(isCarried);
+		// Only a user message moves the recall block: recall attaches it to the latest user message, and a
+		// custom message opens no round (design §4.4, §4.5). Worked out once, before either reader.
+		const userMessageBetween = stretch.some((entry) => entry.kind === "user");
+		// The ordinal is this response's to read before the bump, and each view is asked through the
+		// closure: `views.some(committedSinceLastResponse)` would hand the item's index over as the turn.
+		const committedSince = views.some((view) => committedSinceLastResponse(view, state.turnOrdinal));
 		const shapingNow = shaping({
-			views,
-			turnOrdinal: state.turnOrdinal,
+			committedSince,
 			xRecalledIds: state.requestRecalledIds,
 			pRecalledIds: previous?.recalledIds ?? [],
+			userMessageBetween,
 		});
 
 		// The measurement gate's size and write, against the previous-request group as it stood.
@@ -168,16 +163,22 @@ export function applyModelResponse(intake: ResponseIntake, deps: ApplyModelRespo
 			sigma,
 			carriedAny,
 			shaping: shapingNow,
+			committedSince,
+			userMessageBetween,
+			longestDeclaredTierMs:
+				resolved === undefined ? undefined : deps.cacheWarming.longestDeclaredTierMs(resolved.model),
 			warming: {
 				mode,
 				ttlMs,
 				delayMs: ttlMs === undefined ? undefined : deps.cacheWarming.delayMs(ttlMs),
 				maxIdleAgeMs: deps.cacheWarming.maxIdleAgeMs,
 				maxAgeMs: deps.cacheWarming.maxAgeMs,
+				// Only a request this process applied has a level pi's warmer could replay at: a rebuilt
+				// predecessor records none, so no rescue is claimed for it.
 				replayable:
-					resolved === undefined
+					resolved === undefined || previous?.origin !== "observed"
 						? false
-						: deps.cacheWarming.replayable(resolved.model, previous?.thinkingLevel ?? "off"),
+						: deps.cacheWarming.replayable(resolved.model, previous.thinkingLevel),
 				decision,
 			},
 		});
@@ -207,9 +208,11 @@ export function applyModelResponse(intake: ResponseIntake, deps: ApplyModelRespo
 			previousBlock: previous?.blockState,
 			xRecalledIds: state.requestRecalledIds,
 			pRecalledIds: previous?.recalledIds ?? [],
-			// Only a user message moves the block: recall attaches it to the latest user message, and a
-			// custom message opens no round (design §4.4, §4.5).
-			userMessageBetween: stretch.some((entry) => entry.kind === "user"),
+			moved: recallBlockMoved({
+				pRecalledIds: previous?.recalledIds ?? [],
+				xRecalledIds: state.requestRecalledIds,
+				userMessageBetween,
+			}),
 			readAlive: answers.readAlive,
 			usage: x.usage,
 		});
@@ -318,6 +321,7 @@ export function applyModelResponse(intake: ResponseIntake, deps: ApplyModelRespo
 			heldBack,
 			blockState: intake.placement?.block ?? null,
 			recalledIds: state.requestRecalledIds,
+			origin: "observed",
 			thinkingLevel: state.requestThinkingLevel,
 			sigma: next.sigma.get(key),
 		});

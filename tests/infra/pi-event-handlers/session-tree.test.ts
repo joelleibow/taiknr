@@ -93,7 +93,7 @@ test("navigating back restores the items", () => {
 	expect(test_.store.getAll().map(({ id }) => id)).toEqual(["aaaa1111", "bbbb2222"]);
 });
 
-test("a tree jump clears the previous request the state held", () => {
+test("a tree jump onto a path holding no predecessor entry clears the previous request the state held", () => {
 	const test_ = harness();
 	test_.archive([item("aaaa1111")]);
 	test_.conversation.update((state) => ({
@@ -108,6 +108,7 @@ test("a tree jump clears the previous request the state held", () => {
 			heldBack: 0,
 			blockState: null,
 			recalledIds: [],
+			origin: "observed",
 			thinkingLevel: "off",
 			sigma: undefined,
 		},

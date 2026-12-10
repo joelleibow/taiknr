@@ -1,7 +1,7 @@
-import type { UnreportedCall } from "./request-facts.js";
+import type { PreviousRequest, RecallBlockState, UnreportedCall } from "./request-facts.js";
 
 /**
- * The two custom types' shapes, their keys, their validity rules and the two addition rules, as design
+ * The three custom types' shapes, their keys, their validity rules and the two addition rules, as design
  * §3.3 and §3.10(c) state them. `Mark` lives here too, because `archived-output.ts` and the record's own
  * types share one home. This module names no host type.
  */
@@ -42,11 +42,26 @@ export type SummaryCallFacts =
 /** A summary entry: the assistant entry it is keyed to, its text and exactly one accounting shape. */
 export type SummaryEntry = { assistantEntryId: string; text: string } & SummaryCallFacts;
 
+/**
+ * The previous request's facts that the path cannot re-derive, keyed to its assistant entry. No version
+ * field (ADR 0013), and nothing a restore reads from the path instead: no usage, provider, model,
+ * timestamp, threshold or thinking level.
+ */
+export interface PreviousRequestEntry {
+	assistantEntryId: string;
+	recalledIds: readonly string[];
+	blockState: RecallBlockState;
+	heldBack: number;
+}
+
 /** The round record's custom type, its one home. */
 export const TAIKNR_ROUND_RECORD_TYPE = "taiknr-round-record";
 
 /** The summary entry's custom type, its one home. */
 export const TAIKNR_SUMMARY_ENTRY_TYPE = "taiknr-summary-entry";
+
+/** The previous-request entry's custom type, its one home for the write and the read alike. */
+export const TAIKNR_PREVIOUS_REQUEST_TYPE = "taiknr-previous-request";
 
 /** The totals a file with no valid entry holds. */
 const EMPTY_TOTALS: FileTotals = {
@@ -111,6 +126,26 @@ export function isValidSummaryEntry(value: unknown): value is SummaryEntry {
 	if (present[0] === "spendDollars") return isFiniteNumber(value.spendDollars) && value.spendDollars >= 0;
 	if (present[0] === "unpriced") return value.unpriced === true;
 	return isValidUnreportedCall(value.unreportedCall) && value.unreportedCall.kind === "chat";
+}
+
+/** The predecessor entry's one validity rule: a key, ordered ids, a placed block and a signed count. */
+export function isValidPreviousRequestEntry(value: unknown): value is PreviousRequestEntry {
+	if (!isPlainObject(value)) return false;
+	if (!isNonEmptyString(value.assistantEntryId)) return false;
+	if (!Array.isArray(value.recalledIds) || !value.recalledIds.every(isNonEmptyString)) return false;
+	const placed = value.blockState === "cached" || value.blockState === "uncached" || value.blockState === null;
+	return placed && isFiniteNumber(value.heldBack);
+}
+
+/** The entry a previous request writes, or nothing when the state holds no previous request. */
+export function previousRequestEntryOf(previous: PreviousRequest | undefined): PreviousRequestEntry | undefined {
+	if (previous === undefined) return undefined;
+	return {
+		assistantEntryId: previous.entryId,
+		recalledIds: previous.recalledIds,
+		blockState: previous.blockState,
+		heldBack: previous.heldBack,
+	};
 }
 
 /** A summary entry's facts, read as the one accounting shape it carries. */

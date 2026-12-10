@@ -116,3 +116,26 @@ test("a large prompt earns a warm with pi's refresh cost", () => {
 	// A cache read of the prompt at 0.3 per million, plus one output token at 15 per million.
 	expect(decision.warmCost).toBeCloseTo(0.300015, 6);
 });
+
+test("A13 the longest declared tier is the larger of the short and long tiers, whatever the mode", () => {
+	const tiered = { ...catalogFields, promptCache: { short: 300, long: 3_600 } };
+	const longOnly = { ...catalogFields, promptCache: { long: 3_600 } };
+	const modes: CacheWarmingMode[] = ["off", "streaming", "idle"];
+
+	for (const mode of modes) {
+		const adapter = adapterWith(mode);
+		expect(adapter.longestDeclaredTierMs(handleOf(tiered))).toBe(3_600_000);
+		expect(adapter.longestDeclaredTierMs(handleOf(priced))).toBe(300_000);
+		expect(adapter.longestDeclaredTierMs(handleOf(longOnly))).toBe(3_600_000);
+		expect(adapter.longestDeclaredTierMs(handleOf(lifetimeLess))).toBeUndefined();
+		// The lifetime the warmer reads keeps the active requested tier, unchanged by the longest one.
+		expect(adapter.ttlMs(handleOf(priced))).toBe(300_000);
+	}
+
+	// The shell's retention moves the tier a bare ask resolves, so the longest declared tier is asked
+	// for each tier explicitly rather than read from the environment.
+	vi.stubEnv("PI_CACHE_RETENTION", "long");
+	const adapter = adapterWith("idle");
+	expect(adapter.longestDeclaredTierMs(handleOf(priced))).toBe(300_000);
+	expect(adapter.longestDeclaredTierMs(handleOf(lifetimeLess))).toBeUndefined();
+});

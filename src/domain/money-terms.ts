@@ -36,15 +36,16 @@ export function catS(cfAlive: boolean, usage: Usage): UsageCategory {
 
 /**
  * The category a recall block bills in, from where it landed and what the last priced request carried: a
- * block the request read from the cache takes the read rate, and one it did not takes the category the
- * request billed its misses in.
+ * block the request read from the cache takes the read rate, and one it did not, or one a user message
+ * moved, takes the category the request billed its misses in.
  */
 export function catR(input: {
 	block: RecallBlockState;
 	previousBlock: RecallBlockState | undefined;
 	xRecalledIds: readonly string[];
 	pRecalledIds: readonly string[];
-	userMessageBetween: boolean;
+	/** Whether the same block moved onto a new user message, as `recallBlockMoved` decides it. */
+	moved: boolean;
 	readAlive: boolean;
 	usage: Usage;
 }): UsageCategory {
@@ -53,7 +54,7 @@ export function catR(input: {
 	const previousCached = input.previousBlock === "cached" || input.previousBlock === null;
 	const sameBlock =
 		previousCached &&
-		!input.userMessageBetween &&
+		!input.moved &&
 		input.xRecalledIds.length === input.pRecalledIds.length &&
 		input.xRecalledIds.every((id, index) => id === input.pRecalledIds[index]);
 	if (sameBlock && input.readAlive) return "cacheRead";

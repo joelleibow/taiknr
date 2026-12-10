@@ -33,7 +33,7 @@ export interface RequestFacts {
 }
 
 /** The response the previous request answered, as the state keeps it. No cost field: nothing reads one. */
-export interface PreviousRequest {
+interface PreviousRequestFields {
 	entryId: string;
 	provider: string;
 	model: string;
@@ -43,6 +43,14 @@ export interface PreviousRequest {
 	heldBack: number;
 	blockState: RecallBlockState;
 	recalledIds: readonly string[];
-	thinkingLevel: ThinkingLevel;
 	sigma: number | undefined;
 }
+
+/**
+ * The previous request, by how this process came to know it: one it applied itself, which ran at a
+ * thinking level pi's warmer may replay at, or one a restore rebuilt from the path and taiknr's entry,
+ * which records no level at all rather than a guessed one.
+ */
+export type PreviousRequest =
+	| ({ origin: "observed"; thinkingLevel: ThinkingLevel } & PreviousRequestFields)
+	| ({ origin: "rebuilt" } & PreviousRequestFields);

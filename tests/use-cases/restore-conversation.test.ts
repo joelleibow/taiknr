@@ -2,13 +2,16 @@ import { expect, test } from "vitest";
 import { createConversationStateHolder } from "../../src/app/extension/conversation-state-holder.js";
 import type { ArchivedItem, ArchivedToolOutput } from "../../src/domain/archived-output.js";
 import {
+	type PreviousRequestEntry,
 	type RoundDeltas,
 	type RoundRecord,
+	TAIKNR_PREVIOUS_REQUEST_TYPE,
 	TAIKNR_ROUND_RECORD_TYPE,
 	TAIKNR_SUMMARY_ENTRY_TYPE,
 } from "../../src/domain/conversation-record.js";
 import { type ConversationState, emptyState } from "../../src/domain/conversation-state.js";
 import type { PathEntry } from "../../src/domain/path-entry.js";
+import type { PreviousRequest } from "../../src/domain/request-facts.js";
 import type { Usage } from "../../src/domain/usage.js";
 import { InMemoryArchiveStore } from "../../src/infra/adapters/pi-archive-adapter.js";
 import type { ConversationSummaryState, RecordStore, SessionReader, SizeEstimator } from "../../src/use-cases/ports.js";
@@ -21,10 +24,16 @@ function user(id: string): PathEntry {
 	return { kind: "user", id, timestampMs: 1_000, omitted: false };
 }
 
+/** A usage with the four counts and pi's cost, which a case overrides only where it cares. */
+function usageOf(overrides: Partial<Usage> = {}): Usage {
+	return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costTotal: 0, ...overrides };
+}
+
 /** An assistant response on the path, carrying no usage unless a case gives it some. */
 function assistant(
 	id: string,
-	usage: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costTotal: 0 },
+	usage: Usage = usageOf(),
+	overrides: Partial<Extract<PathEntry, { kind: "assistant" }>> = {},
 ): PathEntry {
 	return {
 		kind: "assistant",
@@ -36,7 +45,13 @@ function assistant(
 		stopReason: "stop",
 		contextTokens: 0,
 		usage,
+		...overrides,
 	};
+}
+
+/** A predecessor entry keyed to an assistant entry, as a settled run writes it. */
+function predecessorOf(overrides: Partial<PreviousRequestEntry> = {}): PreviousRequestEntry {
+	return { assistantEntryId: "r2", recalledIds: ["a1"], blockState: "cached", heldBack: 1_480, ...overrides };
 }
 
 /** A persisted tool result on the path. */
@@ -86,23 +101,33 @@ function readerOf(input: {
 	};
 }
 
-/** A record store over a fixed file and path, whose path read can be made to throw. */
+/**
+ * A record store over a fixed file and path. Its path read can be made to throw for one custom type,
+ * and it serves predecessor entries on the path and file-only ones in the file, as the two reads see them.
+ */
 function recordsOf(input: {
 	fileRecords?: readonly unknown[];
 	fileSummaries?: readonly unknown[];
+	filePredecessors?: readonly unknown[];
 	pathRecords?: readonly { entryId: string; data: unknown }[];
-	readThrows?: boolean;
+	pathPredecessors?: readonly unknown[];
+	readThrowsFor?: string;
 }): RecordStore {
 	return {
 		append: () => {},
 		readFile: (customType) => {
 			if (customType === TAIKNR_ROUND_RECORD_TYPE) return [...(input.fileRecords ?? [])];
 			if (customType === TAIKNR_SUMMARY_ENTRY_TYPE) return [...(input.fileSummaries ?? [])];
+			if (customType === TAIKNR_PREVIOUS_REQUEST_TYPE) return [...(input.filePredecessors ?? [])];
 			return [];
 		},
 		readPath: (customType) => {
-			if (input.readThrows === true) throw new Error(`${customType} read failed`);
-			return customType === TAIKNR_ROUND_RECORD_TYPE ? [...(input.pathRecords ?? [])] : [];
+			if (input.readThrowsFor === customType) throw new Error(`${customType} read failed`);
+			if (customType === TAIKNR_ROUND_RECORD_TYPE) return [...(input.pathRecords ?? [])];
+			if (customType === TAIKNR_PREVIOUS_REQUEST_TYPE) {
+				return (input.pathPredecessors ?? []).map((data, index) => ({ entryId: `e${index + 1}`, data }));
+			}
+			return [];
 		},
 	};
 }
@@ -332,6 +357,7 @@ test("a compaction prunes the dropped item, marks the kept one and leaves the li
 			heldBack: 0,
 			blockState: null,
 			recalledIds: [],
+			origin: "observed" as const,
 			thinkingLevel: "off" as const,
 			sigma: 3_000,
 		},
@@ -366,7 +392,7 @@ test("a compaction prunes the dropped item, marks the kept one and leaves the li
 	expect(summary.current()).toEqual({ key: "old", text: "old text" });
 });
 
-test("a tree jump keeps the file totals and the accrual and empties the previous request", () => {
+test("a tree jump matching no predecessor entry keeps the file totals and the accrual and empties the previous request", () => {
 	const path = [user("u1"), assistant("r1", { input: 1_000, output: 10, cacheRead: 0, cacheWrite: 0, costTotal: 0 })];
 	const live = {
 		...emptyState(),
@@ -383,6 +409,7 @@ test("a tree jump keeps the file totals and the accrual and empties the previous
 			heldBack: 0,
 			blockState: null,
 			recalledIds: [],
+			origin: "observed" as const,
 			thinkingLevel: "off" as const,
 			sigma: undefined,
 		},
@@ -423,7 +450,7 @@ test("a record read that throws leaves the store and the state as they were", ()
 			{
 				conversation,
 				store,
-				records: recordsOf({ readThrows: true }),
+				records: recordsOf({ readThrowsFor: TAIKNR_ROUND_RECORD_TYPE }),
 				sessionReader: readerOf({ path, batches: [[archived("a2")]] }),
 				estimator: ESTIMATOR,
 			},
@@ -579,4 +606,201 @@ test("a branch with no item at all prunes and marks nothing", () => {
 	const state = conversation.current();
 	expect(state.pendingItems).toEqual([]);
 	expect(state.marks.size).toBe(0);
+});
+
+/** The predecessor a start or tree restore on the given path rebuilds, over one holding fixture. */
+function restoredPredecessor(input: {
+	path: readonly PathEntry[];
+	kind?: "start" | "tree";
+	records?: Parameters<typeof recordsOf>[0];
+}): PreviousRequest | undefined {
+	const conversation = holderOf(emptyState());
+	const { summary } = summaryOf();
+	const deps = {
+		conversation,
+		store: new InMemoryArchiveStore(),
+		records: recordsOf(input.records ?? {}),
+		sessionReader: readerOf({ path: input.path }),
+		estimator: ESTIMATOR,
+	};
+	if (input.kind === "tree") restoreConversation({ kind: "tree", summary }, deps);
+	else restoreConversation({ kind: "start", summary }, deps);
+	return conversation.current().previousRequest;
+}
+
+test("A24 a start rebuilds every field of the predecessor from its on-path entry, never from the file", () => {
+	const path = [user("u1"), assistant("r1"), toolResult("a1"), assistant("r2", usageOf({ input: 1_000, output: 20 }))];
+	const previous = restoredPredecessor({
+		path,
+		records: {
+			pathPredecessors: [predecessorOf()],
+			filePredecessors: [predecessorOf({ heldBack: 999, recalledIds: [] })],
+		},
+	});
+
+	expect(previous).toEqual({
+		entryId: "r2",
+		provider: "anthropic",
+		model: "claude-opus-5-5",
+		timestampMs: 1_000,
+		usage: usageOf({ input: 1_000, output: 20 }),
+		valid: true,
+		heldBack: 1_480,
+		blockState: "cached",
+		recalledIds: ["a1"],
+		// σ is what the path up to *p* gives: r1 carries no usage, so r2's own 1,000 read prompt is 500.
+		sigma: 500,
+		origin: "rebuilt",
+	});
+	// A rebuilt predecessor records no thinking level, so the warmer is never asked to replay it.
+	expect(previous !== undefined && "thinkingLevel" in previous).toBe(false);
+
+	// An entry the file holds and the path does not rebuilds nothing.
+	expect(restoredPredecessor({ path, records: { filePredecessors: [predecessorOf()] } })).toBeUndefined();
+});
+
+test("A25 a tree jump rebuilds the predecessor from the restored path's own entry", () => {
+	const path = [user("u1"), assistant("r1", usageOf({ input: 500, output: 10 }))];
+	const previous = restoredPredecessor({
+		kind: "tree",
+		path,
+		records: {
+			pathPredecessors: [
+				predecessorOf({ assistantEntryId: "r1", heldBack: -20, blockState: null, recalledIds: ["a1"] }),
+			],
+		},
+	});
+
+	expect(previous?.entryId).toBe("r1");
+	expect(previous?.heldBack).toBe(-20);
+	expect(previous?.origin).toBe("rebuilt");
+});
+
+test("A26 the rebuilt σ is the predecessor's own compaction epoch, and an absent one is legal", () => {
+	const p = assistant("r2", usageOf({ input: 0, output: 10, cacheRead: 4_000 }));
+	const afterCompaction = restoredPredecessor({
+		path: [user("u1"), p, toolResult("a1"), compaction("k1", "a1")],
+		records: { pathPredecessors: [predecessorOf()] },
+	});
+
+	// *p* read its whole 4,000-token prompt from the cache, so its own epoch's σ is 4,000; the path's
+	// latest epoch holds no response at all, so a whole-path read would have given nothing.
+	expect(afterCompaction?.sigma).toBe(4_000);
+
+	// A predecessor whose epoch holds no valid response has no σ, and the restore still succeeds.
+	const aborted = assistant("r2", usageOf({ input: 200 }), { stopReason: "aborted" });
+	const withoutSigma = restoredPredecessor({
+		path: [user("u1"), aborted],
+		records: { pathPredecessors: [predecessorOf()] },
+	});
+
+	expect(withoutSigma?.entryId).toBe("r2");
+	expect(withoutSigma?.sigma).toBeUndefined();
+	expect(withoutSigma?.valid).toBe(false);
+});
+
+test("A27 the predecessor is the last response carrying usage, whatever its stop reason", () => {
+	const earlier = predecessorOf({ assistantEntryId: "r1", recalledIds: [] });
+	const later = predecessorOf({ assistantEntryId: "r2", recalledIds: [] });
+	const valid = assistant("r1", usageOf({ input: 1_000, output: 20 }));
+	const entries = { pathPredecessors: [earlier, later] };
+
+	const aborted = assistant("r2", usageOf({ input: 200 }), { stopReason: "aborted" });
+	const errored = restoredPredecessor({ path: [user("u1"), valid, aborted], records: entries });
+	expect(errored?.entryId).toBe("r2");
+	expect(errored?.valid).toBe(false);
+
+	// A trailing response with no usage is skipped, and the one before it is the predecessor.
+	const trailing = restoredPredecessor({ path: [user("u1"), valid, assistant("r2")], records: entries });
+	expect(trailing?.entryId).toBe("r1");
+	expect(trailing?.valid).toBe(true);
+
+	// A response whose usage the intake would refuse is skipped for the one before it.
+	const refused = assistant("r2", usageOf({ input: 200, cacheRead: -1 }));
+	const skipped = restoredPredecessor({ path: [user("u1"), valid, refused], records: entries });
+	expect(skipped?.entryId).toBe("r1");
+});
+
+test("A28 a newer malformed matching entry is skipped and the earlier well-formed one rebuilds", () => {
+	const previous = restoredPredecessor({
+		path: [user("u1"), assistant("r2", usageOf({ input: 1_000 }))],
+		records: {
+			pathPredecessors: [
+				predecessorOf({ heldBack: 40 }),
+				{ ...predecessorOf({ heldBack: 90 }), blockState: "elsewhere" },
+			],
+		},
+	});
+
+	expect(previous?.heldBack).toBe(40);
+});
+
+test("A29 a negative held-back count and a null placement round-trip through a restore", () => {
+	const previous = restoredPredecessor({
+		path: [user("u1"), assistant("r2", usageOf({ input: 1_000 })), toolResult("a1")],
+		records: {
+			pathPredecessors: [predecessorOf({ heldBack: -20, blockState: null, recalledIds: ["a1"] })],
+		},
+	});
+
+	expect(previous?.heldBack).toBe(-20);
+	expect(previous?.blockState).toBeNull();
+	expect(previous?.recalledIds).toEqual(["a1"]);
+});
+
+test("A30 no match rebuilds no predecessor, and nothing scans back to an earlier response", () => {
+	const earlier = assistant("r1", usageOf({ input: 900, output: 10 }));
+	const p = assistant("r2", usageOf({ input: 1_000, output: 20 }));
+	const forEarlier = { pathPredecessors: [predecessorOf({ assistantEntryId: "r1" })] };
+
+	// A tree jump onto *p* itself: *p*'s settlement entry is off the path, and an entry keyed to the
+	// response before it is not *p*'s, so nothing is restored rather than scanning back.
+	expect(restoredPredecessor({ kind: "tree", path: [user("u1"), earlier, p], records: forEarlier })).toBeUndefined();
+	// A tree jump onto a mid-run response, which no entry is keyed to.
+	expect(restoredPredecessor({ kind: "tree", path: [user("u1"), earlier], records: {} })).toBeUndefined();
+	// A session written before this change, and a run that never settled: no predecessor entry at all.
+	expect(restoredPredecessor({ path: [user("u1"), earlier, p] })).toBeUndefined();
+	// A failed entry write: the path holds the run's settled round record and *p* alone.
+	expect(
+		restoredPredecessor({
+			path: [user("u1"), earlier, p, toolResult("a1")],
+			records: { pathRecords: [{ entryId: "e1", data: recordOf({}, { turnOrdinal: 3, recalledTurns: {} }) }] },
+		}),
+	).toBeUndefined();
+	// A fork or clone that changed the ids, so the entry's key names no response on the path.
+	expect(
+		restoredPredecessor({
+			path: [user("u1"), assistant("r2x", usageOf({ input: 1_000, output: 20 }))],
+			records: { pathPredecessors: [predecessorOf()] },
+		}),
+	).toBeUndefined();
+	// A branch with no assistant entry carrying usage.
+	expect(
+		restoredPredecessor({ path: [user("u1"), assistant("r1")], records: { pathPredecessors: [predecessorOf()] } }),
+	).toBeUndefined();
+});
+
+test("a predecessor read that throws leaves the store and the state as they were", () => {
+	const path = [user("u1"), assistant("r1", usageOf({ input: 1_000, output: 20 }))];
+	const seeded = { ...emptyState(), turnOrdinal: 5 };
+	const conversation = holderOf(seeded);
+	const store = new InMemoryArchiveStore();
+	store.addBatch([{ ...archived("a1"), stubSize: 20, outputSize: 1_500, measured: true }]);
+	const { summary } = summaryOf();
+
+	expect(() =>
+		restoreConversation(
+			{ kind: "start", summary },
+			{
+				conversation,
+				store,
+				records: recordsOf({ readThrowsFor: TAIKNR_PREVIOUS_REQUEST_TYPE }),
+				sessionReader: readerOf({ path, batches: [[archived("a2")]] }),
+				estimator: ESTIMATOR,
+			},
+		),
+	).toThrow(`${TAIKNR_PREVIOUS_REQUEST_TYPE} read failed`);
+
+	expect(conversation.current()).toEqual(seeded);
+	expect(store.getAll().map((item) => item.id)).toEqual(["a1"]);
 });

@@ -44,6 +44,7 @@ function previous(overrides: Partial<PreviousRequest> = {}): PreviousRequest {
 		heldBack: 1_480,
 		blockState: "cached",
 		recalledIds: [],
+		origin: "observed",
 		thinkingLevel: "off",
 		sigma: 11_000,
 		...overrides,
@@ -94,6 +95,13 @@ function input(overrides: Partial<GateInput> = {}): GateInput {
 
 test("B1 the gate passes on one tool result between two valid responses on one model", () => {
 	expect(gatePasses(input())).toBe(true);
+});
+
+test("A16 a rebuilt predecessor passes the gate and measures the size an observed one does", () => {
+	const rebuilt = input({ r1: previous({ origin: "rebuilt" }) });
+
+	expect(gatePasses(rebuilt)).toBe(true);
+	expect(measuredSize(rebuilt)).toBe(measuredSize(input()));
 });
 
 test("B1 a cache refresh between the requests does not enter context, so the gate still passes", () => {

@@ -5,6 +5,7 @@ import type {
 	SessionMessageEntry,
 } from "@earendil-works/pi-coding-agent";
 import { expect, test } from "vitest";
+import { TAIKNR_PREVIOUS_REQUEST_TYPE } from "../../../src/domain/conversation-record.js";
 import { createPiRecordsAdapter } from "../../../src/infra/adapters/pi-records-adapter.js";
 
 const RECORD = "taiknr-round-record";
@@ -118,4 +119,11 @@ test("an append that throws names the type and the leaf, and carries the origina
 test("an append with no leaf names null in its message", () => {
 	const { store } = recordingHost({ leafId: null, appendThrows: new Error("boom") });
 	expect(() => store.append(RECORD, {})).toThrow(`${RECORD} write failed at leaf null`);
+});
+
+test("A33 readPath round-trips a taiknr-previous-request entry", () => {
+	const data = { assistantEntryId: "r2", recalledIds: ["a1"], blockState: null, heldBack: -20 };
+	const { store } = recordingHost({ branch: [custom("e2", TAIKNR_PREVIOUS_REQUEST_TYPE, data)] });
+
+	expect(store.readPath(TAIKNR_PREVIOUS_REQUEST_TYPE)).toEqual([{ entryId: "e2", data }]);
 });

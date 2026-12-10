@@ -1,5 +1,13 @@
 import { expect, test } from "vitest";
-import { callAccounting, carriesUsage, isValidResponse, prompt, type Usage } from "../../src/domain/usage.js";
+import {
+	callAccounting,
+	carriesUsage,
+	isPreviousCandidate,
+	isValidResponse,
+	prompt,
+	refusedUsageField,
+	type Usage,
+} from "../../src/domain/usage.js";
 
 /** A usage whose counts a case overrides only where it cares. */
 function usage(overrides: Partial<Usage> = {}): Usage {
@@ -77,6 +85,24 @@ test("R2 a negative reasoning count is not valid, where the base's prompt-side r
 	const negativeReasoning = usage({ input: 900, cacheRead: 100, cacheWrite: 100, reasoning: -1, costTotal: 0.01 });
 
 	expect(isValidResponse({ stopReason: "stop", usage: negativeReasoning })).toBe(false);
+});
+
+test("A35 a refused usage names the first count or cost that is not finite and non-negative", () => {
+	expect(refusedUsageField(usage({ cacheRead: -1 }))).toBe("cacheRead");
+	expect(refusedUsageField(usage({ input: Number.NaN }))).toBe("input");
+	expect(refusedUsageField(usage({ costTotal: Number.POSITIVE_INFINITY }))).toBe("costTotal");
+	expect(refusedUsageField(usage({ reasoning: -2 }))).toBe("reasoning");
+	expect(refusedUsageField(usage({ cacheWrite1h: Number.NaN }))).toBe("cacheWrite1h");
+	expect(
+		refusedUsageField(usage({ input: 1_000, output: 20, cacheRead: 500, cacheWrite: 100, costTotal: 0.02 })),
+	).toBeUndefined();
+});
+
+test("A35 a previous-request candidate carries usage and refuses no field, whatever its stop reason", () => {
+	expect(isPreviousCandidate(usage({ input: 200 }))).toBe(true);
+	expect(isPreviousCandidate(usage({ cacheWrite: 1 }))).toBe(true);
+	expect(isPreviousCandidate(usage())).toBe(false);
+	expect(isPreviousCandidate(usage({ cacheRead: -1 }))).toBe(false);
 });
 
 test("callAccounting: no usage is unreported", () => {

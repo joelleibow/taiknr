@@ -156,11 +156,13 @@ export interface RecordStore {
 	readPath(customType: string): { entryId: string; data: unknown }[];
 }
 
-/** The host's cache-warming facts: its mode, its lifetime, its decision and its replayability. */
+/** The host's cache-warming facts: its mode, its lifetimes, its decision and its replayability. */
 export interface CacheWarming {
 	mode(): CacheWarmingMode;
 	replayable(model: ModelHandle, level: ThinkingLevel): boolean;
 	ttlMs(model: ModelHandle): number | undefined;
+	/** The larger of the cache lifetimes the model declares, or nothing when it declares neither tier. */
+	longestDeclaredTierMs(model: ModelHandle): number | undefined;
 	delayMs(ttl: number): number | undefined;
 	maxIdleAgeMs: number;
 	maxAgeMs: number;

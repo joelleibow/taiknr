@@ -185,6 +185,20 @@ test("an assistant entry's totalTokens is used when it is set", () => {
 	expect(path[0]).toMatchObject({ kind: "assistant", contextTokens: 1500 });
 });
 
+test("A34 the session reader's path carries the assistant entry a rebuild reads", () => {
+	const path = pathOf([assistantEntry("a1", piUsage(200, 0), "aborted")]);
+
+	expect(path[0]).toMatchObject({
+		kind: "assistant",
+		id: "a1",
+		provider: "anthropic",
+		model: "claude-opus-5-5",
+		stopReason: "aborted",
+		timestampMs: Date.parse(STAMP),
+		usage: { input: 200, output: 0, cacheRead: 0, cacheWrite: 0 },
+	});
+});
+
 test("a zero-usage assistant entry is omitted when a null edit targets it and not otherwise", () => {
 	const assistant = assistantEntry("a1", piUsage(0, 0));
 	const edited = pathOf([assistant, contextEdit("e1", "a1", null)]);

@@ -8,6 +8,10 @@ On Sunday, November 29 at 6:38 PM, I merged the version of taiknr that keeps rec
 
 That's six conversations and 252 subagent runs, or 550 rounds and 12,933 requests to a model. The window closed Tuesday, December 1 at 8:37 PM Pacific.
 
+The dollars below are the figures that version recorded. Its cache-liveness rule used pi's requested cache tier at a prompt-shaping boundary and had no survival-window fallback when pi declared no tier. That rule could miss cache rewrites, so the $182.06 saving and the other savings figures may be high. They have not been recalculated under the [survival-window rule](../adr/0017-price-cache-rewrites-with-a-survival-window.md).
+
+The [addendum](two-days-with-taiknr-addendum.md) has the Gemini API audit, the replay across every taiknr session, and the limits on both. It does not re-run this two-day window.
+
 ## Five words first
 
 - A **request** is one call to the model. An agent makes a lot of them: every tool it runs means another request to read the result.
@@ -42,14 +46,14 @@ What's left is $182.06.
 
 The two lines start together and pull apart whenever I'm working. Overnight both go flat, and the gap holds. The gap only shrinks when a round costs more than it saves, and [that's rare and small](#when-a-round-loses-money).
 
-## Every conversation saved
+## Every conversation saved on those records
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../images/each-conversation-dark.svg">
   <img alt="Six stacked bars. Client project A paid $40.40 and saved $17.77 (31%). pi-jefferson's first session paid $27.53 and saved $12.11 (31%). Client project B paid $17.76 and saved $8.73 (33%). pi-jefferson's second session paid $10.19 and saved $4.88 (32%). taiknr paid $8.90 and saved $4.07 (31%). Client project C paid $0.57 and saved $0.76 (57%)." src="../images/each-conversation-light.svg" width="720">
 </picture>
 
-All six conversations came out ahead. Five of them saved between 30% and 33%. That's more agreement than I expected from work this different: two client codebases, two sessions on pi-jefferson and one on taiknr itself. The sixth saved 57% of $1.33. I won't be putting that one on a slide.
+All six conversations came out ahead on those records. Five of them saved between 30% and 33%. That's more agreement than I expected from work this different: two client codebases, two sessions on pi-jefferson and one on taiknr itself. The sixth saved 57% of $1.33. I won't be putting that one on a slide.
 
 Together the six paid $105.35 and saved $48.32, or 31%.
 
@@ -101,7 +105,7 @@ For a sense of one request: in that November 15 check, one stubbing pass took th
 
 **"Would have paid" is a counterfactual.** For each request, taiknr prices the tokens its stubs held back at the rate that request paid, and scales that to the cost pi recorded. Then it credits the cache refreshes a pi without taiknr would have paid. It's taiknr's own accounting, built from pi's own numbers. Nobody ran the same work a second time without taiknr.
 
-**It errs in known directions.** It runs conservative in three places and high in one. It also ignores that a conversation without taiknr would have compacted at some point. [What each figure means](../how-it-works.md#what-each-figure-means) lists each one.
+**It errs in known directions.** The rule behind these records also ignored that a conversation without taiknr would have compacted at some point. The survival-window rule has its own one-way and two-way errors. [What each figure means](../how-it-works.md#what-each-figure-means) lists them, and [ADR 0017](../adr/0017-price-cache-rewrites-with-a-survival-window.md) carries the survival measurements.
 
 **Recall's benefit isn't in dollars.** Here recall only shows up as a cost. What it buys is the model getting the raw output back when it needs it, and that's measured as accuracy, not money. About three in four of the outputs recall brings back bear on the message. For the message a turn starts from, it's about six in seven. The [measured table](../how-it-works.md#what-the-default-does-measured) has the details.
 

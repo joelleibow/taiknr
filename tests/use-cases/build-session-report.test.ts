@@ -81,6 +81,7 @@ function previousOf(overrides: Partial<PreviousRequest>): PreviousRequest {
 		heldBack: 0,
 		blockState: null,
 		recalledIds: [],
+		origin: "observed",
 		thinkingLevel: "off",
 		sigma: undefined,
 		...overrides,

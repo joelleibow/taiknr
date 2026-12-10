@@ -113,6 +113,7 @@ function previousOf(entry: AssistantEntry, overrides: Partial<PreviousRequest> =
 		heldBack: 0,
 		blockState: null,
 		recalledIds: [],
+		origin: "observed",
 		thinkingLevel: "off",
 		sigma: undefined,
 		...overrides,
@@ -157,6 +158,7 @@ function noWarming(): CacheWarming {
 		mode: () => "off",
 		replayable: () => false,
 		ttlMs: () => undefined,
+		longestDeclaredTierMs: () => undefined,
 		delayMs: () => undefined,
 		maxIdleAgeMs: 0,
 		maxAgeMs: 0,
@@ -170,6 +172,7 @@ function idleWarming(): CacheWarming {
 		mode: () => "idle",
 		replayable: () => true,
 		ttlMs: () => 300_000,
+		longestDeclaredTierMs: () => 300_000,
 		delayMs: () => 60_000,
 		maxIdleAgeMs: 300_000,
 		maxAgeMs: 300_000,
@@ -279,6 +282,28 @@ test("a refresh replaying the previous request is priced at its model with its h
 	expect(conversation.current().round.stubSavingDollars).toBeCloseTo(0.000444, 9);
 });
 
+test("A15 a rebuilt predecessor's persisted refresh still prices at its own model with its held back", () => {
+	const asking = assistant("r1", usageOf({ input: 1_000, output: 50, cacheRead: 0, cacheWrite: 0 }));
+	const answered = assistant("r2", usageOf({ input: 0, output: 20, cacheRead: 3_000, cacheWrite: 1_550 }));
+	const state = seeded({
+		previousRequest: previousOf(asking, { heldBack: 1_480, sigma: 3_000, origin: "rebuilt" }),
+	});
+	const { conversation, deps } = harness(state, {
+		path: [
+			asking,
+			cacheWarm("w1", usageOf({ input: 0, output: 0, cacheRead: 3_900, cacheWrite: 0 })),
+			toolResult("t1"),
+			answered,
+		],
+	});
+
+	applyModelResponse({ entryId: "r2", items: [], eligibleIds: new Set(), placement: null }, deps);
+
+	// The refresh replayed a prefix the provider was still holding: 1,480 held-back tokens at the 0.3
+	// read rate per million, its own price subtracted from its own term.
+	expect(conversation.current().round.stubSavingDollars).toBeCloseTo((1_480 * 0.3) / 1e6, 9);
+});
+
 test("a refresh recorded before a compaction is priced against the previous request's σ", () => {
 	const asking = assistant("r1", usageOf({ input: 1_000, output: 50, cacheRead: 0, cacheWrite: 0 }));
 	const answered = assistant("r2", usageOf({ input: 0, output: 20, cacheRead: 3_000, cacheWrite: 1_550 }));
@@ -312,7 +337,10 @@ test("the previous request group carries the thinking level the request's facts 
 
 	applyModelResponse({ entryId: "r2", items: [], eligibleIds: new Set(), placement: null }, deps);
 
-	expect(conversation.current().previousRequest?.thinkingLevel).toBe("high");
+	// What this process applied is an observed predecessor, and only that variant records a level.
+	const previous = conversation.current().previousRequest;
+	expect(previous?.origin).toBe("observed");
+	expect(previous?.origin === "observed" ? previous.thinkingLevel : undefined).toBe("high");
 });
 
 /** The two responses cases 1–3 pair: an asking one and its answering one. */
@@ -385,6 +413,24 @@ test("the response's facts come off the path by its id, not from the intake", ()
 	const previous = conversation.current().previousRequest;
 	expect(previous?.entryId).toBe("r2");
 	expect(previous?.usage).toEqual(answered.usage);
+});
+
+test("A36 a later request of a round that recalled on its opening carries none, so its held-back figure subtracts nothing", () => {
+	const asking = assistant("r1", usageOf({ input: 1_000, output: 50, cacheRead: 0, cacheWrite: 0 }));
+	const answered = assistant("r2", usageOf({ input: 0, output: 20, cacheRead: 3_000, cacheWrite: 1_550 }));
+	const carried = item("a1", { outputSize: 1_500, stubSize: 20 });
+	const state = seeded({
+		previousRequest: previousOf(asking),
+		roundRecalledIds: ["a1"],
+		requestRecalledIds: [],
+	});
+	const { conversation, deps } = harness(state, { path: [asking, answered] });
+
+	applyModelResponse({ entryId: "r2", items: [carried], eligibleIds: new Set(["a1"]), placement: null }, deps);
+
+	// The round recalled a1 on its opening request, not on this one, so this request's held-back figure
+	// is the item's output less its stub and nothing is given back.
+	expect(conversation.current().previousRequest?.heldBack).toBe(1_480);
 });
 
 test("a tool-calling response and the one after it are both applied", () => {
@@ -513,23 +559,29 @@ test("a request with no estimate records no miss", () => {
  * The two warming cases' one state: *p* asked with 10,000 tokens cached and nothing withheld, a user
  * message opened the run 299,000 ms after *p* — four idle refreshes at $0.01 — and *x* read 9,000
  * tokens with one carried item. The entries the path holds before *p* decide whether the warmer ran.
+ * The probe records every thinking level the warmer's replayability was asked at.
  */
-function warmingCase(before: readonly PathEntry[]): number {
+function warmingCase(before: readonly PathEntry[], origin: PreviousRequest["origin"] = "observed") {
 	const asking = assistant("r1", usageOf({ input: 0, output: 20, cacheRead: 10_000, cacheWrite: 0 }));
 	const opened: PathEntry = { kind: "user", id: "u2", timestampMs: 300_000, omitted: false };
 	const answered = assistant("r2", usageOf({ input: 100, output: 20, cacheRead: 9_000, cacheWrite: 0 }), {
 		timestampMs: 400_000,
 	});
 	const carried = item("a1", { outputSize: 1_500, stubSize: 20 });
-	const state = seeded({ previousRequest: previousOf(asking) });
-	const { conversation, deps } = harness(state, {
-		path: [...before, asking, opened, answered],
-		warming: idleWarming(),
-	});
+	const levels: ThinkingLevel[] = [];
+	const warming: CacheWarming = {
+		...idleWarming(),
+		replayable: (_model, level) => {
+			levels.push(level);
+			return true;
+		},
+	};
+	const state = seeded({ previousRequest: previousOf(asking, { origin }) });
+	const { conversation, deps } = harness(state, { path: [...before, asking, opened, answered], warming });
 
 	applyModelResponse({ entryId: "r2", items: [carried], eligibleIds: new Set(["a1"]), placement: null }, deps);
 
-	return conversation.current().round.rewriteDollars;
+	return { rewriteDollars: conversation.current().round.rewriteDollars, levels };
 }
 
 test("a compaction before the previous request stops the warmer's credit", () => {
@@ -537,12 +589,23 @@ test("a compaction before the previous request stops the warmer's credit", () =>
 	// and the taiknr-less warmer stopped at each settle: no refresh was spared, so no credit is taken.
 	const compactionEntry: PathEntry = { kind: "compaction", id: "k1", firstKeptEntryId: "r1" };
 
-	expect(warmingCase([compactionEntry])).toBe(0);
+	expect(warmingCase([compactionEntry]).rewriteDollars).toBe(0);
 });
 
 test("the same run with no compaction takes the warmer's credit", () => {
 	// Four idle refreshes at $0.01, and *x* wrote nothing to charge for: the credit is the whole term.
-	expect(warmingCase([])).toBeCloseTo(0.04, 9);
+	expect(warmingCase([]).rewriteDollars).toBeCloseTo(0.04, 9);
+});
+
+test("A14 a rebuilt predecessor takes no avoided-refresh credit and is never asked to replay", () => {
+	const rebuilt = warmingCase([], "rebuilt");
+	const observed = warmingCase([], "observed");
+
+	expect(observed.rewriteDollars).toBeCloseTo(0.04, 9);
+	expect(rebuilt.rewriteDollars).toBe(0);
+	// A rebuilt predecessor records no thinking level, so the warmer has nothing to replay at.
+	expect(rebuilt.levels).toEqual([]);
+	expect(observed.levels).toEqual(["off"]);
 });
 
 /**
@@ -592,6 +655,165 @@ test("a new block on a route that reports no write costs the input rate", () => 
 	// The route bills its misses as plain input, so the block's 1,000 tokens cost 3, not the catalog's
 	// 3.75 a write is listed at.
 	expect(recallCase([userMessage()], 0)).toBeCloseTo(-0.003, 9);
+});
+
+test("A10 a user message between two requests that recalled nothing is charged no rewrite", () => {
+	const asking = assistant("r1", usageOf({ input: 100, output: 50, cacheRead: 10_000, cacheWrite: 0 }));
+	const answered = assistant("r2", usageOf({ input: 10, output: 20, cacheRead: 1_000, cacheWrite: 5_000 }), {
+		timestampMs: 100_000,
+	});
+	const state = seeded({
+		previousRequest: previousOf(asking, { blockState: "cached", recalledIds: [] }),
+		sigma: new Map([[modelKey(PROVIDER, MODEL_ID), 3_000]]),
+	});
+	const { conversation, deps } = harness(state, { path: [asking, userMessage("u2", 50_000), answered] });
+
+	applyModelResponse(
+		{ entryId: "r2", items: [], eligibleIds: new Set(), placement: { carrierRead: null, block: "cached" } },
+		deps,
+	);
+
+	// A user message opened the round but neither request recalled anything, so *x* shapes nothing and,
+	// reading at or below σ, the taiknr-less cache counts as cold.
+	expect(conversation.current().round.rewriteDollars).toBe(0);
+});
+
+test("A12 a recall block moved onto a new user message is charged for the rewrite it caused", () => {
+	const asking = assistant("r1", usageOf({ input: 100, output: 50, cacheRead: 10_000, cacheWrite: 0 }));
+	const answered = assistant("r2", usageOf({ input: 10, output: 20, cacheRead: 4_000, cacheWrite: 6_100 }), {
+		timestampMs: 305_000,
+	});
+	// Two items whose stubs stand at 10 tokens each: *x* gives back 1,000 recalled tokens and withheld
+	// 980, so its held-back figure is −20.
+	const first = item("a", { outputSize: 500, stubSize: 10, stubbedAtTurn: 1 });
+	const second = item("b", { outputSize: 500, stubSize: 10, stubbedAtTurn: 1 });
+	const state = seeded({
+		turnOrdinal: 5,
+		previousRequest: previousOf(asking, { blockState: "cached", recalledIds: ["a", "b"] }),
+		requestRecalledIds: ["a", "b"],
+		sigma: new Map([[modelKey(PROVIDER, MODEL_ID), 3_000]]),
+	});
+	const { conversation, deps } = harness(state, { path: [asking, userMessage("u2", 300_000), answered] });
+
+	applyModelResponse(
+		{
+			entryId: "r2",
+			items: [first, second],
+			eligibleIds: new Set(["a", "b"]),
+			placement: { carrierRead: null, block: "cached" },
+		},
+		deps,
+	);
+
+	// The block moved, so the boundary is shaping and *x* is read alive: rewriteTokens is
+	// 10,100 − (4,000 − 20) − 1,000 = 5,120, moved from the 3.75 write rate to the 0.3 read rate.
+	expect(conversation.current().round.rewriteDollars).toBeCloseTo((5_120 * (3.75 - 0.3)) / -1e6, 12);
+});
+
+/**
+ * The state a survival-window case prices: *p* asked with 10,000 tokens cached, a user message opened the
+ * run 1,800 s later, and *x* read 1,000 tokens against σ 3,000, carrying the item this turn committed.
+ * The warmer is off, so only the survival window can keep the taiknr-less cache alive.
+ */
+function windowCase(tier: number | undefined): number {
+	const asking = assistant("r1", usageOf({ input: 100, output: 50, cacheRead: 10_000, cacheWrite: 0 }));
+	const answered = assistant("r2", usageOf({ input: 10, output: 20, cacheRead: 1_000, cacheWrite: 9_000 }), {
+		timestampMs: 1_801_000,
+	});
+	const carried = item("a1", { outputSize: 1_500, stubSize: 20, stubbedAtTurn: 5 });
+	const state = seeded({
+		turnOrdinal: 5,
+		previousRequest: previousOf(asking),
+		sigma: new Map([[modelKey(PROVIDER, MODEL_ID), 3_000]]),
+	});
+	const { conversation, deps } = harness(state, {
+		path: [asking, userMessage("u2", 1_800_000), answered],
+		warming: { ...noWarming(), longestDeclaredTierMs: () => tier },
+	});
+
+	applyModelResponse({ entryId: "r2", items: [carried], eligibleIds: new Set(["a1"]), placement: null }, deps);
+
+	return conversation.current().round.rewriteDollars;
+}
+
+test("A2 the use case reads the survival window from the model's longest declared tier", () => {
+	// The item committed this turn, so *x* is a shaping boundary, and its 1,000-token read sits at or
+	// below σ 3,000. rewriteTokens = 10,100 − (1,000 + 1,480) = 7,620, moved from the 3.75 write rate
+	// to the 0.3 read rate, which a one-hour window admits at a 1,800,000 ms response gap.
+	expect(windowCase(3_600_000)).toBeCloseTo((7_620 * (3.75 - 0.3)) / -1e6, 12);
+	// With no tier declared the window falls back to 300,000 ms, the gap is outside it, and nothing is
+	// charged: the regression that would silently restore the five-minute window.
+	expect(windowCase(undefined)).toBe(0);
+});
+
+/**
+ * A39's one fixture: *p* `r1` asked with 10,000 tokens cached, a user message opened the run 59 s later,
+ * and *x* `r2` at 61,000 ms reads nothing of its 10,100-token prompt against σ 3,000. `'behind'` and
+ * `'newBlock'` put a response and a tool result before *p*, so *p*'s prompt held a message after the one
+ * recall attached its block to. A case states whether *p* recalled the carried item and whether this turn
+ * committed its stub.
+ */
+function zeroReadCase(kind: "tail" | "newBlock" | "behind" | "stub") {
+	const stubbed = kind === "stub";
+	const earlier = kind === "behind" || kind === "newBlock";
+	const r1 = assistant("r1", usageOf({ input: 100, output: 50, cacheRead: 10_000, cacheWrite: 0 }));
+	const path = [
+		userMessage("u1", 500),
+		...(earlier
+			? [
+					assistant("r0", usageOf({ input: 100, output: 50, cacheRead: 9_000, cacheWrite: 0 }), {
+						timestampMs: 700,
+					}),
+					toolResult("t0", 800),
+				]
+			: []),
+		r1,
+		userMessage("u2", 60_000),
+		assistant("r2", usageOf({ input: 10_100, output: 20, cacheRead: 0, cacheWrite: 0 }), {
+			timestampMs: 61_000,
+		}),
+	];
+	// What *p*'s request held back: in 'tail' and 'behind' it recalled the carried item beside its own
+	// 20-token stub, 1,480 − 1,500 = −20; in 'newBlock' the stub stood in for it; in 'stub' it was whole.
+	const recalled = kind === "tail" || kind === "behind" ? ["a1"] : [];
+	const heldBack = kind === "newBlock" ? 1_480 : stubbed ? 0 : -20;
+	const carried = item("a1", { outputSize: 1_500, stubSize: 20, stubbedAtTurn: stubbed ? 5 : 1 });
+	const state = seeded({
+		turnOrdinal: 5,
+		previousRequest: previousOf(r1, { recalledIds: recalled, heldBack }),
+		requestRecalledIds: kind === "newBlock" ? ["a1"] : [],
+		sigma: new Map([[modelKey(PROVIDER, MODEL_ID), 3_000]]),
+	});
+	const { conversation, deps } = harness(state, { path });
+
+	applyModelResponse({ entryId: "r2", items: [carried], eligibleIds: new Set(["a1"]), placement: null }, deps);
+
+	return conversation.current().round;
+}
+
+test("A39 a read of nothing inside the window is charged unless only the tail of the previous prompt changed", () => {
+	// *p*'s block sat at the tail of its prompt and *x* read none of it, so the taiknr-less request
+	// missed: no rewrite is charged and the withheld tokens bill at the input rate the request paid.
+	const tail = zeroReadCase("tail");
+	expect(tail.rewriteDollars).toBe(0);
+	expect(tail.stubSavingDollars).toBeCloseTo((1_480 * 3) / 1e6, 12);
+
+	// *p* recalled nothing and *x*'s own block arrived on a message *p* never sent: the same.
+	const newBlock = zeroReadCase("newBlock");
+	expect(newBlock.rewriteDollars).toBe(0);
+	expect(newBlock.stubSavingDollars).toBeCloseTo((1_480 * 3) / 1e6, 12);
+
+	// A response and a tool result sat after *p*'s user message, so a read of nothing still reached that
+	// response: the rewrite is charged, 10,100 − 20 − (0 + 1,480) = 8,600 tokens from the 3.0 input rate
+	// to the 0.3 read rate, and the withheld tokens are priced at the read rate.
+	const behind = zeroReadCase("behind");
+	expect(behind.rewriteDollars).toBeCloseTo((8_600 * (3 - 0.3)) / -1e6, 12);
+	expect(behind.stubSavingDollars).toBeCloseTo((1_480 * 0.3) / 1e6, 12);
+
+	// This turn committed the stub, so a read of nothing proves nothing: 10,100 + 0 − (0 + 1,480) = 8,620.
+	const stub = zeroReadCase("stub");
+	expect(stub.rewriteDollars).toBeCloseTo((8_620 * (3 - 0.3)) / -1e6, 12);
+	expect(stub.stubSavingDollars).toBeCloseTo((1_480 * 0.3) / 1e6, 12);
 });
 
 test("a rewrite on a route that bills its misses as input is charged at the input rate", () => {

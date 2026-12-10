@@ -1,17 +1,22 @@
 import type { ArchivedToolOutput } from "../domain/archived-output.js";
-import { epochSigmas } from "../domain/cache-liveness.js";
+import { epochSigmas, modelKey } from "../domain/cache-liveness.js";
 import { derive } from "../domain/compaction-derivation.js";
 import {
 	type FileTotals,
 	foldTotals,
+	isValidPreviousRequestEntry,
 	isValidRoundRecord,
 	isValidSummaryEntry,
 	type RoundRecord,
 	type SummaryEntry,
+	TAIKNR_PREVIOUS_REQUEST_TYPE,
 	TAIKNR_ROUND_RECORD_TYPE,
 	TAIKNR_SUMMARY_ENTRY_TYPE,
 } from "../domain/conversation-record.js";
 import { type RestoredParts, restored } from "../domain/conversation-state.js";
+import type { PathEntry } from "../domain/path-entry.js";
+import type { PreviousRequest } from "../domain/request-facts.js";
+import { isPreviousCandidate, isValidResponse } from "../domain/usage.js";
 import { hydrateArchiveStore } from "./hydrate-archive-store.js";
 import type {
 	ArchiveStore,
@@ -58,6 +63,38 @@ function summaryFor(
 	return match === undefined ? undefined : { key: match.assistantEntryId, text: match.text };
 }
 
+/**
+ * The predecessor a restored path rebuilds: its last assistant entry carrying usage, matched to the
+ * newest well-formed entry keyed to that same id on that same path. Every field has one source — the
+ * entry for the recalled ids, the block's placement and the signed held-back count; the assistant entry
+ * for its usage, provider, model and timestamp; that entry's validity; and σ over the path up to it in
+ * its own compaction epoch. A rebuilt predecessor records no thinking level. No match leaves no
+ * predecessor, and an older response is never scanned back to.
+ */
+function rebuiltPrevious(path: readonly PathEntry[], records: RecordStore): PreviousRequest | undefined {
+	const index = path.findLastIndex((entry) => entry.kind === "assistant" && isPreviousCandidate(entry.usage));
+	const candidate = path[index];
+	if (candidate === undefined || candidate.kind !== "assistant") return undefined;
+	const match = records
+		.readPath(TAIKNR_PREVIOUS_REQUEST_TYPE)
+		.flatMap(({ data }) => (isValidPreviousRequestEntry(data) ? [data] : []))
+		.findLast((entry) => entry.assistantEntryId === candidate.id);
+	if (match === undefined) return undefined;
+	return {
+		entryId: candidate.id,
+		provider: candidate.provider,
+		model: candidate.model,
+		timestampMs: candidate.timestampMs,
+		usage: candidate.usage,
+		valid: isValidResponse({ stopReason: candidate.stopReason, usage: candidate.usage }),
+		heldBack: match.heldBack,
+		blockState: match.blockState,
+		recalledIds: match.recalledIds,
+		sigma: epochSigmas(path.slice(0, index + 1)).get(modelKey(candidate.provider, candidate.model)),
+		origin: "rebuilt",
+	};
+}
+
 /** The items the branch carries, less the ones the derivation prunes. */
 function keptBatches(
 	batches: readonly (readonly ArchivedToolOutput[])[],
@@ -96,6 +133,8 @@ export function restoreConversation(event: RestoreEvent, deps: RestoreConversati
 	const openingKey = deps.sessionReader.latestPromptKey();
 	const sigma = epochSigmas(path);
 	const latest = onPath[onPath.length - 1]?.record.path;
+	// The predecessor's read runs with the others, before the store or the state changes.
+	const previousRequest = rebuiltPrevious(path, deps.records);
 
 	hydrateArchiveStore(kept, deps.store, deps.estimator);
 	if (summary !== undefined) event.summary.restore(summary.key, summary.text);
@@ -111,8 +150,9 @@ export function restoreConversation(event: RestoreEvent, deps: RestoreConversati
 						openingKey,
 						path: latest,
 						fileTotals: fileTotals ?? foldTotals([], []),
+						previousRequest,
 					}
-				: { kind: "tree", marks, heldIds, pruned, sigma, openingKey, path: latest };
+				: { kind: "tree", marks, heldIds, pruned, sigma, openingKey, path: latest, previousRequest };
 		return restored(state, parts);
 	});
 }

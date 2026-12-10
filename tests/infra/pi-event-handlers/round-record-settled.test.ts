@@ -3,8 +3,13 @@ import { createConversationStateHolder } from "../../../src/app/extension/conver
 import { createGatedPi } from "../../../src/app/extension/handler-gate.js";
 import { createSessionConfig } from "../../../src/config/session-config.js";
 import { DEFAULT_TAIKNR_CONFIG } from "../../../src/config/taiknr-config.js";
-import { type RoundRecord, TAIKNR_ROUND_RECORD_TYPE } from "../../../src/domain/conversation-record.js";
+import {
+	type RoundRecord,
+	TAIKNR_PREVIOUS_REQUEST_TYPE,
+	TAIKNR_ROUND_RECORD_TYPE,
+} from "../../../src/domain/conversation-record.js";
 import { emptyState } from "../../../src/domain/conversation-state.js";
+import type { PreviousRequest } from "../../../src/domain/request-facts.js";
 import { registerRoundRecordSettledHandler } from "../../../src/infra/pi-event-handlers/round-record-settled.js";
 import { createContextStub, createFakePi } from "../../support/fake-pi.js";
 
@@ -23,7 +28,7 @@ const ACCRUED: RoundRecord = {
 };
 
 /** The handler wired as the composition root wires it, on a seeded holder and a fake host. */
-function harness(options: { enabled?: boolean; state?: typeof ACCRUED } = {}) {
+function harness(options: { enabled?: boolean; state?: typeof ACCRUED; previousRequest?: PreviousRequest } = {}) {
 	const fake = createFakePi();
 	const session = createSessionConfig();
 	session.assign({ status: "ready", config: DEFAULT_TAIKNR_CONFIG });
@@ -35,6 +40,7 @@ function harness(options: { enabled?: boolean; state?: typeof ACCRUED } = {}) {
 		round: accrued.deltas,
 		turnOrdinal: accrued.path.turnOrdinal,
 		recalledTurns: accrued.path.recalledTurns,
+		previousRequest: options.previousRequest,
 	}));
 
 	registerRoundRecordSettledHandler(createGatedPi(fake.pi, session), { conversation });
@@ -106,4 +112,35 @@ test("a failed append reaches the caller and leaves the accrual standing", () =>
 	expect(thrown).toBeInstanceOf(Error);
 	expect((thrown as Error).message).toContain(TAIKNR_ROUND_RECORD_TYPE);
 	expect(conversation.current().round).toEqual(ACCRUED.deltas);
+});
+
+test("A23 the handler hands the host the record and then the predecessor entry", () => {
+	const previousRequest: PreviousRequest = {
+		entryId: "r2",
+		provider: "anthropic",
+		model: "claude",
+		timestampMs: 1_000,
+		usage: { input: 10, output: 20, cacheRead: 1_000, cacheWrite: 0, costTotal: 0.001 },
+		valid: true,
+		heldBack: -20,
+		blockState: null,
+		recalledIds: ["aaaa1111"],
+		origin: "observed",
+		thinkingLevel: "off",
+		sigma: undefined,
+	};
+	const { fake, fire } = harness({ previousRequest });
+
+	fire();
+
+	expect(fake.appended.map(({ customType }) => customType)).toEqual([
+		TAIKNR_ROUND_RECORD_TYPE,
+		TAIKNR_PREVIOUS_REQUEST_TYPE,
+	]);
+	expect(fake.appended[1]?.data).toEqual({
+		assistantEntryId: "r2",
+		recalledIds: ["aaaa1111"],
+		blockState: null,
+		heldBack: -20,
+	});
 });
