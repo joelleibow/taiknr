@@ -8,6 +8,7 @@ export interface TaiknrConfig {
 	minCharsToArchive: number;
 	classifierTimeoutMs: number;
 	enabled: boolean;
+	disabledModels: readonly string[];
 	jeffersonInstruments: boolean;
 	conversationSummaryEnabled: boolean;
 	conversationSummaryProvider: string | undefined;
@@ -25,6 +26,7 @@ export const DEFAULT_TAIKNR_CONFIG: TaiknrConfig = {
 	minCharsToArchive: 600,
 	classifierTimeoutMs: 5000,
 	enabled: true,
+	disabledModels: Object.freeze([]),
 	jeffersonInstruments: true,
 	conversationSummaryEnabled: false,
 	conversationSummaryProvider: undefined,
@@ -75,6 +77,7 @@ const FIELD_RULES: { readonly [K in keyof TaiknrConfig]: (value: unknown) => str
 	defaultDecisionModel: (value) => (isNonEmptyString(value) ? undefined : "must be a non-empty string"),
 	defaultDecisionModelProvider: (value) => (isNonEmptyString(value) ? undefined : "must be a non-empty string"),
 	enabled: (value) => (typeof value === "boolean" ? undefined : "must be a boolean"),
+	disabledModels: validateDisabledModels,
 	jeffersonInstruments: (value) => (typeof value === "boolean" ? undefined : "must be a boolean"),
 	conversationSummaryEnabled: (value) => (typeof value === "boolean" ? undefined : "must be a boolean"),
 	conversationSummaryProvider: (value) => (isNonEmptyString(value) ? undefined : "must be a non-empty string"),
@@ -82,6 +85,16 @@ const FIELD_RULES: { readonly [K in keyof TaiknrConfig]: (value: unknown) => str
 	conversationSummaryThinkingLevel: (value) =>
 		isThinkingLevel(value) ? undefined : `must be one of ${THINKING_LEVELS.join(", ")}`,
 };
+
+function validateDisabledModels(value: unknown): string | undefined {
+	if (!Array.isArray(value)) return "must be an array";
+	for (const [index, member] of value.entries()) {
+		if (typeof member !== "string" || member !== member.trim() || !member.slice(1, -1).includes("/")) {
+			return `member ${index} must be an unpadded provider/model reference`;
+		}
+	}
+	return undefined;
+}
 
 function isThinkingLevel(value: unknown): value is ThinkingLevel {
 	return THINKING_LEVELS.some((level) => level === value);
@@ -111,6 +124,7 @@ export function loadTaiknrConfig(paths: ConfigPaths): TaiknrConfig {
 		minCharsToArchive: layered("minCharsToArchive", layers),
 		classifierTimeoutMs: layered("classifierTimeoutMs", layers),
 		enabled: layered("enabled", layers),
+		disabledModels: layered("disabledModels", layers),
 		jeffersonInstruments: layered("jeffersonInstruments", layers),
 		conversationSummaryEnabled: layered("conversationSummaryEnabled", layers),
 		conversationSummaryProvider: layered("conversationSummaryProvider", layers),

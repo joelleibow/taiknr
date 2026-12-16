@@ -6,8 +6,56 @@ export type ResolvedSessionConfig =
 
 export type SessionConfigState = { readonly status: "unresolved" } | ResolvedSessionConfig;
 
+export interface ModelSelection {
+	readonly provider: string;
+	readonly id: string;
+}
+
+export interface ActivationLease {
+	readonly signal: AbortSignal;
+	isAuthorized(): boolean;
+	cancel(): void;
+}
+
+export interface ActivationFailure {
+	readonly transition: "first" | "resume";
+	readonly event: string;
+	readonly selection: ModelSelection | undefined;
+	readonly cause: unknown;
+}
+
+export type ActivationDecision =
+	| { readonly status: "active" }
+	| { readonly status: "unresolved" }
+	| { readonly status: "rejected"; readonly error: TaiknrConfigError }
+	| { readonly status: "global-off" }
+	| {
+			readonly status: "restore-failed";
+			readonly failure: ActivationFailure;
+			readonly selection: ModelSelection | undefined;
+	  }
+	| { readonly status: "model-listed"; readonly selection: ModelSelection }
+	| { readonly status: "awaiting-next-turn"; readonly selection: ModelSelection | undefined };
+
 export interface SessionConfig {
 	readonly state: SessionConfigState;
+	readonly decision: ActivationDecision;
+	readonly selection: ModelSelection | undefined;
+	readonly activationCandidate: object;
+	readonly hasActivated: boolean;
+	readonly anchorLeafId: string | undefined;
+	captureActivation(): ActivationLease | undefined;
+	select(
+		model: ModelSelection | undefined,
+		live: ModelSelection | undefined,
+		previous?: ModelSelection,
+		leafId?: string,
+	): void;
+	openTurn(): void;
+	closeTurn(): void;
+	commitActivation(candidate: object): void;
+	failActivation(failure: ActivationFailure): void;
+	freshStart(): void;
 	assign(next: ResolvedSessionConfig): void;
 	isActive(): boolean;
 	setEnabled(enabled: boolean): boolean;
@@ -16,16 +64,126 @@ export interface SessionConfig {
 /** One session's config state, created per extension factory call so no two sessions share it. */
 export function createSessionConfig(): SessionConfig {
 	let state: SessionConfigState = { status: "unresolved" };
+	let selection: ModelSelection | undefined;
+	let turnUnderway = false;
+	let pending = false;
+	let pendingEligible = false;
+	let failure: ActivationFailure | undefined;
+	let generation = 0;
+	let candidateVersion: object = {};
+	let candidateClosed = false;
+	let hasActivated = false;
+	let anchorLeafId: string | undefined;
+	let cancellation = new AbortController();
+
+	function isListed(model: ModelSelection | undefined): boolean {
+		return (
+			state.status === "ready" &&
+			model !== undefined &&
+			state.config.disabledModels.includes(`${model.provider}/${model.id}`)
+		);
+	}
+
+	function decision(): ActivationDecision {
+		if (state.status === "unresolved") return { status: "unresolved" };
+		if (state.status === "rejected") return { status: "rejected", error: state.error };
+		if (!state.config.enabled) return { status: "global-off" };
+		if (failure !== undefined) return { status: "restore-failed", failure, selection };
+		if (selection !== undefined && isListed(selection)) return { status: "model-listed", selection };
+		if (pending) return { status: "awaiting-next-turn", selection };
+		return { status: "active" };
+	}
 
 	return {
 		get state() {
 			return state;
 		},
+		get decision() {
+			return decision();
+		},
+		get selection() {
+			return selection;
+		},
+		get activationCandidate() {
+			return candidateVersion;
+		},
+		get hasActivated() {
+			return hasActivated;
+		},
+		get anchorLeafId() {
+			return anchorLeafId;
+		},
+		captureActivation() {
+			if (decision().status !== "active" || candidateClosed) return undefined;
+			const capturedGeneration = generation;
+			const capturedCancellation = cancellation;
+			return {
+				signal: capturedCancellation.signal,
+				isAuthorized: () => generation === capturedGeneration && decision().status === "active" && !candidateClosed,
+				cancel: () => capturedCancellation.abort(),
+			};
+		},
 		assign(next) {
 			state = next;
 		},
+		select(model, live, previous, leafId) {
+			if (model?.provider !== live?.provider || model?.id !== live?.id) return;
+			if (selection?.provider !== model?.provider || selection?.id !== model?.id) candidateVersion = {};
+			const wasListed = isListed(selection) || isListed(previous);
+			const nextListed = isListed(model);
+			if ((nextListed || isListed(previous)) && !candidateClosed) {
+				anchorLeafId = nextListed ? leafId : undefined;
+				generation++;
+				candidateClosed = true;
+			}
+			selection = model;
+			if (nextListed) {
+				pending = false;
+				pendingEligible = false;
+			} else if (wasListed && turnUnderway) {
+				pending = true;
+				pendingEligible = false;
+			}
+		},
+		openTurn() {
+			turnUnderway = true;
+			if (pending) pendingEligible = true;
+		},
+		closeTurn() {
+			turnUnderway = false;
+		},
+		commitActivation(candidate) {
+			if (candidate !== candidateVersion || !candidateClosed) return;
+			if (state.status !== "ready" || !state.config.enabled || failure !== undefined || isListed(selection)) return;
+			if (pending && !pendingEligible) return;
+			pending = false;
+			pendingEligible = false;
+			candidateClosed = false;
+			cancellation = new AbortController();
+			hasActivated = true;
+		},
+		failActivation(next) {
+			candidateVersion = {};
+			generation++;
+			candidateClosed = true;
+			failure = next;
+		},
+		freshStart() {
+			candidateVersion = {};
+			generation++;
+			candidateClosed = true;
+			cancellation = new AbortController();
+			hasActivated = false;
+			state = { status: "unresolved" };
+			selection = undefined;
+			turnUnderway = false;
+			anchorLeafId = undefined;
+			pending = false;
+			pendingEligible = false;
+			failure = undefined;
+		},
 		isActive() {
-			return state.status === "ready" && state.config.enabled;
+			return decision().status === "active" && !candidateClosed;
 		},
 		setEnabled(enabled) {
 			if (state.status !== "ready") return false;

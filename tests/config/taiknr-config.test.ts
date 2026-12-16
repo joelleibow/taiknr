@@ -130,6 +130,93 @@ test("a file at the would-be project path is not a layer when the caller passes 
 	expect(config).toEqual(DEFAULT_TAIKNR_CONFIG);
 });
 
+test("an absent disabled model list excludes no models", () => {
+	const config = accepted("{}");
+
+	expect(config.disabledModels).toEqual([]);
+});
+
+test("disabled model references retain literal interior slashes and spaces", () => {
+	const models = ["openrouter/~google/gemini-neon-latest", "a//b", "a/ /b", "a/b/", "x//"];
+
+	let result: unknown;
+	try {
+		result = accepted(JSON.stringify({ disabledModels: models })).disabledModels;
+	} catch (error) {
+		result = error;
+	}
+	expect(result).toEqual(models);
+});
+
+test.each([1, null, "", " ", " p/m", "p/m ", "no-slash", "/x", "x/", "//"])(
+	"an invalid disabled model member %j names its index and file",
+	(member) => {
+		const path = configFile(tempDirectory(), JSON.stringify({ disabledModels: ["p/m", member] }));
+		const error = rejectionAt(path);
+
+		expect(error.filePath).toBe(path);
+		expect(error.field).toBe("disabledModels");
+		expect(error.reason).toContain("1");
+		expect(error.message).toBe(`${path}: disabledModels: ${error.reason}`);
+	},
+);
+
+test("a non-array disabled model list names no member index", () => {
+	const error = rejection('{"disabledModels":"p/m"}');
+
+	expect(error.field).toBe("disabledModels");
+	expect(error.reason).toBe("must be an array");
+	expect(error.message).toBe(`${error.filePath}: disabledModels: ${error.reason}`);
+});
+
+test("a trusted project list replaces the agent list, and an empty list clears only exclusions", () => {
+	const agentConfigPath = configFile(tempDirectory(), '{"disabledModels":["a/b"],"enabled":false}');
+	const projectConfigPath = configFile(tempDirectory(), '{"disabledModels":["c/d","c/d"]}');
+
+	expect(loadTaiknrConfig({ agentConfigPath, projectConfigPath }).disabledModels).toEqual(["c/d", "c/d"]);
+	writeFileSync(projectConfigPath, '{"disabledModels":[]}');
+	const cleared = loadTaiknrConfig({ agentConfigPath, projectConfigPath });
+	expect(cleared.disabledModels).toEqual([]);
+	expect(cleared.enabled).toBe(false);
+	writeFileSync(projectConfigPath, "{}");
+	expect(loadTaiknrConfig({ agentConfigPath, projectConfigPath }).disabledModels).toEqual(["a/b"]);
+	writeFileSync(projectConfigPath, '{"disabledModels":["ignored/model"]}');
+	expect(loadTaiknrConfig({ agentConfigPath, projectConfigPath: undefined }).disabledModels).toEqual(["a/b"]);
+});
+
+test("a malformed agent list is rejected even when a trusted project would replace it", () => {
+	const agentConfigPath = configFile(tempDirectory(), '{"disabledModels":["bad"]}');
+	const projectConfigPath = configFile(tempDirectory(), '{"disabledModels":["c/d"]}');
+
+	expect(() => loadTaiknrConfig({ agentConfigPath, projectConfigPath })).toThrow(
+		`${agentConfigPath}: disabledModels: member 0`,
+	);
+});
+
+test("a malformed trusted project list is rejected naming the project file", () => {
+	const agentConfigPath = configFile(tempDirectory(), '{"disabledModels":["a/b"]}');
+	const projectConfigPath = configFile(tempDirectory(), '{"disabledModels":["bad"]}');
+
+	expect(() => loadTaiknrConfig({ agentConfigPath, projectConfigPath })).toThrow(
+		`${projectConfigPath}: disabledModels: member 0`,
+	);
+});
+
+test("the default list cannot be changed across resolved sessions", () => {
+	const first = accepted("{}");
+	expect(Reflect.set(first.disabledModels, "0", "p/m")).toBe(false);
+	expect(accepted("{}").disabledModels).toEqual([]);
+});
+
+test("changing one resolved list does not affect another load", () => {
+	const agentConfigPath = configFile(tempDirectory(), '{"disabledModels":["a/b"]}');
+	const first = loadTaiknrConfig({ agentConfigPath, projectConfigPath: undefined });
+	const second = loadTaiknrConfig({ agentConfigPath, projectConfigPath: undefined });
+
+	Reflect.set(first.disabledModels, "0", "changed/model");
+	expect(second.disabledModels).toEqual(["a/b"]);
+});
+
 test("the classifier timeout defaults to 5000 when neither file sets it", () => {
 	const config = loadTaiknrConfig({
 		agentConfigPath: configFile(tempDirectory(), "{}"),
@@ -240,6 +327,7 @@ test("the known fields accept their valid values", () => {
 		minCharsToArchive: 600,
 		classifierTimeoutMs: 8000,
 		enabled: true,
+		disabledModels: [],
 		jeffersonInstruments: true,
 		conversationSummaryEnabled: false,
 		conversationSummaryProvider: undefined,

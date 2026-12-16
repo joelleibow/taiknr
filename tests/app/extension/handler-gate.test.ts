@@ -12,6 +12,7 @@ const config: TaiknrConfig = {
 	minCharsToArchive: 600,
 	classifierTimeoutMs: 5000,
 	enabled: true,
+	disabledModels: [],
 	jeffersonInstruments: true,
 	conversationSummaryEnabled: false,
 	conversationSummaryProvider: undefined,
@@ -47,6 +48,35 @@ test("a holder that becomes ready calls the handler once and returns its result"
 	expect(fake.registered[0].handler("event", "ctx")).toBe(result);
 	expect(handler).toHaveBeenCalledTimes(1);
 	expect(handler).toHaveBeenCalledWith("event", "ctx");
+});
+
+test("a ready holder on a listed model leaves the handler uncalled", () => {
+	const session = createSessionConfig();
+	const { fake, gated } = setup(session);
+	const handler = vi.fn(() => result);
+	gated.on("tool_call", handler);
+	session.assign({ status: "ready", config: { ...config, disabledModels: ["p/m"] } });
+	session.select({ provider: "p", id: "m" }, { provider: "p", id: "m" });
+
+	expect(fake.registered[0].handler("event", "ctx")).toBeUndefined();
+	expect(handler).not.toHaveBeenCalled();
+});
+
+test("reading the listed gate repeatedly leaves the authority and handler unchanged", () => {
+	const session = createSessionConfig();
+	const { fake, gated } = setup(session);
+	const handler = vi.fn(() => result);
+	gated.on("tool_call", handler);
+	session.assign({ status: "ready", config: { ...config, disabledModels: ["p/m"] } });
+	const listed = { provider: "p", id: "m" };
+	session.select(listed, listed);
+	const before = session.decision;
+
+	expect(fake.registered[0].handler("event", "ctx")).toBeUndefined();
+	expect(fake.registered[0].handler("event", "ctx")).toBeUndefined();
+	expect(session.decision).toEqual(before);
+	expect(session.selection).toEqual(listed);
+	expect(handler).not.toHaveBeenCalled();
 });
 
 test("a ready holder with enabled false leaves the handler uncalled", () => {
