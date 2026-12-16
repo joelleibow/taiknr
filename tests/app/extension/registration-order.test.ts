@@ -323,6 +323,58 @@ test("an older suspended settled delivery cannot write after a newer delivery cl
 	expect(fake.appended.filter(({ customType }) => customType === TAIKNR_ROUND_RECORD_TYPE)).toHaveLength(1);
 });
 
+test("listed model changes and inactive navigation stay silent until current-branch activation", async () => {
+	writeFileSync(join(agentDirectory, CONFIG_FILE_NAME), JSON.stringify({ disabledModels: ["p/one", "p/two"] }));
+	const fake = createFakePi();
+	const active = { provider: "p", id: "active" };
+	const one = { provider: "p", id: "one" };
+	const two = { provider: "p", id: "two" };
+	const { branch } = branchOf();
+	const notices: string[] = [];
+	const context = (model: typeof active, currentBranch: SessionEntry[]) =>
+		createContextStub({
+			cwd: workDirectory,
+			trusted: false,
+			model,
+			branch: currentBranch,
+			notify: (message) => notices.push(message),
+		});
+	const started = context(active, branch);
+	const first = context(one, branch);
+	const second = context(two, []);
+	const resumed = context(active, []);
+	const reads = [vi.spyOn(second.sessionManager, "getBranch"), vi.spyOn(second.sessionManager, "getEntries")];
+	const resumedBranch = vi.spyOn(resumed.sessionManager, "getBranch");
+	taiknr(fake.pi);
+	const dispatch = async (name: string, event: unknown, ctx: typeof started) => {
+		for (const registration of fake.registered.filter(({ event: registered }) => registered === name)) {
+			await registration.handler(event, ctx);
+		}
+	};
+	await dispatch("session_start", { type: "session_start", reason: "startup" }, started);
+	const update = (field: string) =>
+		fake.emitted
+			.filter(({ channel, data }) => channel === "jefferson:update" && (data as { field?: string }).field === field)
+			.at(-1)?.data as { value?: unknown } | undefined;
+	expect(update("sizesEstimated")?.value).toBe(1);
+	await dispatch("model_select", { type: "model_select", model: one, previousModel: active, source: "set" }, first);
+	const offset = fake.emitted.length;
+	await dispatch("model_select", { type: "model_select", model: two, previousModel: one, source: "set" }, second);
+	await dispatch("session_tree", { type: "session_tree" }, second);
+	await dispatch("session_compact", { type: "session_compact", reason: "manual" }, second);
+	expect(fake.emitted.slice(offset)).toEqual([]);
+	for (const read of reads) expect(read).not.toHaveBeenCalled();
+	const command = fake.commands[0]?.options as { handler: (args: string, ctx: unknown) => Promise<void> };
+	await command.handler("session", second);
+	expect(notices).toHaveLength(1);
+	expect(notices[0]).toContain("p/two");
+	for (const read of reads) expect(read).not.toHaveBeenCalled();
+	await dispatch("model_select", { type: "model_select", model: active, previousModel: two, source: "set" }, resumed);
+	expect(resumedBranch).toHaveBeenCalled();
+	expect(update("sizesEstimated")?.value).toBe(0);
+	expect(fake.emitted.filter(({ channel }) => channel === "jefferson:registration")).toHaveLength(1);
+});
+
 test("switching while no scoring runs leaves the display unchanged", async () => {
 	writeFileSync(join(agentDirectory, CONFIG_FILE_NAME), JSON.stringify({ disabledModels: ["p/listed"] }));
 	const { fake, ctx, dispatch } = drive();
