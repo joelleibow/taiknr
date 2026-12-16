@@ -331,6 +331,55 @@ test("a disabled usage-bearing successor replaces the live predecessor by exact 
 	expect(conversation.current().previousRequest?.origin).toBe("rebuilt");
 });
 
+test("a disabled successor without its own predecessor clears the live predecessor without incrementing path state", () => {
+	const prior: PreviousRequest = {
+		entryId: "r1",
+		provider: "anthropic",
+		model: "claude-opus-5-5",
+		timestampMs: 1000,
+		usage: usageOf({ input: 10 }),
+		valid: true,
+		heldBack: 5,
+		blockState: null,
+		recalledIds: [],
+		origin: "observed",
+		thinkingLevel: "off",
+		sigma: undefined,
+	};
+	const conversation = holderOf({
+		...emptyState(),
+		turnOrdinal: 9,
+		recalledTurns: { a1: 5, absent: 7 },
+		previousRequest: prior,
+	});
+	const persisted = recordOf({}, { turnOrdinal: 4, recalledTurns: { a1: 1 } });
+	const { summary } = summaryOf();
+	restoreConversation(
+		{ kind: "resume", anchorLeafId: "u1", summary },
+		{
+			conversation,
+			store: new InMemoryArchiveStore(),
+			records: recordsOf({
+				pathRecords: [{ entryId: "r1", data: persisted }],
+				pathPredecessors: [predecessorOf({ assistantEntryId: "r1" })],
+			}),
+			sessionReader: readerOf({
+				path: [
+					user("u1"),
+					assistant("r1", usageOf({ input: 10 })),
+					assistant("r2", usageOf({ input: 20, costTotal: 2 })),
+				],
+				batches: [[archived("a1")]],
+			}),
+			estimator: ESTIMATOR,
+		},
+	);
+
+	expect(conversation.current().turnOrdinal).toBe(9);
+	expect(conversation.current().recalledTurns).toEqual({ a1: 5 });
+	expect(conversation.current().previousRequest).toBeUndefined();
+});
+
 test("navigation to a response rebuilds only its exact predecessor entry", () => {
 	const conversation = holderOf(emptyState());
 	const { summary } = summaryOf();
