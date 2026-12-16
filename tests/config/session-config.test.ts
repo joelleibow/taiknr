@@ -75,6 +75,36 @@ test("a selected listed model is inactive without changing enabled", () => {
 	expect(readyConfig(session.state).enabled).toBe(true);
 });
 
+test("duplicate listed models have the same inactive decision as one entry", () => {
+	const selection = { provider: "p", id: "m" };
+	for (const disabledModels of [["p/m"], ["p/m", "p/m"]]) {
+		const session = createSessionConfig();
+		session.assign({ status: "ready", config: { ...config, disabledModels } });
+		session.select(selection, selection);
+		expect(session.decision).toEqual({ status: "model-listed", selection });
+		expect(session.isActive()).toBe(false);
+		expect(readyConfig(session.state).enabled).toBe(true);
+	}
+});
+
+test("a new opening replaces the prior closed settlement candidate", () => {
+	const session = createSessionConfig();
+	session.assign({ status: "ready", config });
+	session.openTurn();
+	session.closeTurn();
+	expect(session.permitsBeforeSettle()).toBe(true);
+	session.openTurn();
+	expect(session.permitsBeforeSettle()).toBe(false);
+	expect(session.permitsSettledProducer()).toBe(false);
+	session.closeTurn();
+	expect(session.permitsBeforeSettle()).toBe(true);
+	const delivery = {};
+	session.claimSettled(delivery);
+	expect(session.permitsSettled(delivery)).toBe(true);
+	expect(session.permitsSettled({})).toBe(false);
+	expect(session.permitsBeforeSettle()).toBe(false);
+});
+
 test.each([
 	[{ provider: "alpha/team", id: "name" }, false],
 	[{ provider: "alpha", id: "team/name" }, false],

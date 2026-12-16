@@ -50,6 +50,39 @@ test("a holder that becomes ready calls the handler once and returns its result"
 	expect(handler).toHaveBeenCalledWith("event", "ctx");
 });
 
+test("pending and failed sessions refuse operational calls while the active control runs", () => {
+	const effects: string[] = [];
+	for (const kind of ["active", "pending", "failed"] as const) {
+		const session = createSessionConfig();
+		session.assign({ status: "ready", config: { ...config, disabledModels: ["p/listed"] } });
+		const listed = { provider: "p", id: "listed" };
+		const active = { provider: "p", id: "active" };
+		if (kind === "pending") {
+			session.select(listed, listed);
+			session.openTurn();
+			session.select(active, active, listed);
+		}
+		if (kind === "failed") {
+			session.failActivation({
+				transition: "resume",
+				event: "turn_start",
+				selection: active,
+				cause: new Error("failed"),
+			});
+		}
+		const { fake, gated } = setup(session);
+		gated.on("tool_call", () => {
+			effects.push(kind);
+			return result;
+		});
+		expect(session.decision.status).toBe(
+			kind === "pending" ? "awaiting-next-turn" : kind === "failed" ? "restore-failed" : "active",
+		);
+		fake.registered[0].handler("event", "ctx");
+	}
+	expect(effects).toEqual(["active"]);
+});
+
 test("a ready holder on a listed model leaves the handler uncalled", () => {
 	const session = createSessionConfig();
 	const { fake, gated } = setup(session);

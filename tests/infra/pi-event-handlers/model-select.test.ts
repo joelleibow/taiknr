@@ -1,12 +1,51 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { createConversationStateHolder } from "../../../src/app/extension/conversation-state-holder.js";
 import { createConversationSummaryState } from "../../../src/app/extension/conversation-summary-state.js";
 import { createSessionActivation } from "../../../src/app/extension/session-activation.js";
 import { createSessionConfig } from "../../../src/config/session-config.js";
-import { DEFAULT_TAIKNR_CONFIG } from "../../../src/config/taiknr-config.js";
+import { DEFAULT_TAIKNR_CONFIG, TaiknrConfigError } from "../../../src/config/taiknr-config.js";
 import { InMemoryArchiveStore } from "../../../src/infra/adapters/pi-archive-adapter.js";
 import { registerModelSelectHandler } from "../../../src/infra/pi-event-handlers/model-select.js";
 import { createContextStub, createFakePi } from "../../support/fake-pi.js";
+
+test.each(["rejected", "global-off"] as const)("an unlisted selection cannot activate a %s session", (kind) => {
+	const fake = createFakePi();
+	const session = createSessionConfig();
+	const listed = { provider: "p", id: "listed" };
+	const next = { provider: "p", id: "next" };
+	if (kind === "rejected") {
+		session.assign({ status: "rejected", error: new TaiknrConfigError("config.json", "enabled", "invalid") });
+	} else {
+		session.assign({
+			status: "ready",
+			config: { ...DEFAULT_TAIKNR_CONFIG, enabled: false, disabledModels: ["p/listed"] },
+		});
+	}
+	session.select(listed, listed);
+	const initialized: string[] = [];
+	registerModelSelectHandler(fake.pi, {
+		activation: createSessionActivation(
+			session,
+			() => {},
+			() => {},
+		),
+		conversation: createConversationStateHolder(),
+		store: new InMemoryArchiveStore(),
+		summary: createConversationSummaryState(),
+		initialize: () => {
+			initialized.push("initialized");
+		},
+		revoke: () => {},
+	});
+	const context = createContextStub({ cwd: ".", trusted: false, model: next });
+	const branch = vi.spyOn(context.sessionManager, "getBranch");
+	fake.registered[0].handler({ type: "model_select", model: next, previousModel: listed, source: "set" }, context);
+	expect(session.decision.status).toBe(kind);
+	expect(session.isActive()).toBe(false);
+	expect(session.captureActivation()).toBeUndefined();
+	expect(branch).not.toHaveBeenCalled();
+	expect(initialized).toEqual([]);
+});
 
 test("a delayed listed event cannot override the newer live model", () => {
 	const fake = createFakePi();
