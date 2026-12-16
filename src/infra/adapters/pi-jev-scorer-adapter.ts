@@ -83,48 +83,51 @@ export function createPiJevScorerAdapter(
 					failure ??= notice(config, DEADLINE, "classifierTimeoutMs");
 					return;
 				}
-				const result = await ctx.modelRegistry.classify(model, chunk, {
-					signal,
-					timeoutMs: remaining,
-					maxRetries: 0,
-				});
-				// Every dispatched chunk's result goes through the three-way rule, so a reported call's cost,
-				// an unpriced call's count and an unreported call's size are each counted once.
-				const accounting = callAccounting(result.usage === undefined ? undefined : toDomainUsage(result.usage));
-				if (accounting.kind === "reported") spend += accounting.costDollars;
-				else if (accounting.kind === "unpriced") unpricedCalls += 1;
-				else {
-					unreportedCalls.push({
-						sentSize: estimator.estimate(JSON.stringify(chunk)),
-						provider: config.defaultDecisionModelProvider,
-						model: config.defaultDecisionModel,
-						kind: "classifier",
+				// An attempted call is unreported until its result says otherwise.
+				let accounting = callAccounting(undefined);
+				try {
+					const result = await ctx.modelRegistry.classify(model, chunk, {
+						signal,
+						timeoutMs: remaining,
+						maxRetries: 0,
 					});
-				}
-				// An external cancel and the adapter's own abort both arrive as an aborted result; external
-				// cancellation is read from the captured Pi and caller signals after started calls settle.
-				if (result.stopReason === "aborted") return;
-				if (result.stopReason !== "stop") {
-					const reason =
-						result.errorMessage === undefined || result.errorMessage.length === 0 ? NO_MESSAGE : result.errorMessage;
-					const elapsed = Date.now() - started;
-					const field =
-						elapsed >= config.classifierTimeoutMs - 1 ? "classifierTimeoutMs" : "defaultDecisionModelProvider";
-					failure ??= notice(config, reason, field);
-					controller.abort();
-					return;
-				}
-				const asked = Object.keys(chunk.questions);
-				for (const id of asked) {
-					const problem = answerProblem(result.answers[id], id);
-					if (problem !== undefined) {
-						failure ??= notice(config, problem, "defaultDecisionModel");
+					accounting = callAccounting(result.usage === undefined ? undefined : toDomainUsage(result.usage));
+					// An external cancel and the adapter's own abort both arrive as an aborted result; external
+					// cancellation is read from the captured Pi and caller signals after started calls settle.
+					if (result.stopReason === "aborted") return;
+					if (result.stopReason !== "stop") {
+						const reason =
+							result.errorMessage === undefined || result.errorMessage.length === 0 ? NO_MESSAGE : result.errorMessage;
+						const elapsed = Date.now() - started;
+						const field =
+							elapsed >= config.classifierTimeoutMs - 1 ? "classifierTimeoutMs" : "defaultDecisionModelProvider";
+						failure ??= notice(config, reason, field);
 						controller.abort();
 						return;
 					}
-				}
-				for (const id of asked) {
-					probabilities.set(id, (result.answers[id] as { probability: number }).probability);
+					const asked = Object.keys(chunk.questions);
+					for (const id of asked) {
+						const problem = answerProblem(result.answers[id], id);
+						if (problem !== undefined) {
+							failure ??= notice(config, problem, "defaultDecisionModel");
+							controller.abort();
+							return;
+						}
+					}
+					for (const id of asked) {
+						probabilities.set(id, (result.answers[id] as { probability: number }).probability);
+					}
+				} finally {
+					if (accounting.kind === "reported") spend += accounting.costDollars;
+					else if (accounting.kind === "unpriced") unpricedCalls += 1;
+					else {
+						unreportedCalls.push({
+							sentSize: estimator.estimate(JSON.stringify(chunk)),
+							provider: config.defaultDecisionModelProvider,
+							model: config.defaultDecisionModel,
+							kind: "classifier",
+						});
+					}
 				}
 			};
 

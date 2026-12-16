@@ -197,6 +197,15 @@ test("a rejected worker aborts and drains all started siblings before one accoun
 	expect(await settled).toBe(failure);
 	expect(recorded.calls).toEqual(["started 10", "ended 0"]);
 	expect(recorded.ends).toHaveLength(1);
+	const estimator = createPiSizeEstimatorAdapter();
+	expect(recorded.ends[0].unreportedCalls).toEqual(
+		calls.map(({ chunk }) => ({
+			sentSize: estimator.estimate(JSON.stringify(chunk)),
+			provider: CONFIG.defaultDecisionModelProvider,
+			model: CONFIG.defaultDecisionModel,
+			kind: "classifier",
+		})),
+	);
 });
 
 test("external cancellation wins over a rejected worker after siblings drain", async () => {
@@ -223,6 +232,7 @@ test("external cancellation wins over a rejected worker after siblings drain", a
 	const result: unknown = await scoring.catch((error: unknown) => error);
 	expect(result).toBeUndefined();
 	expect(recorded.calls).toEqual(["started 2", "ended 0"]);
+	expect(recorded.ends[0].unreportedCalls).toHaveLength(2);
 });
 
 test("caller cancellation reaches a dispatched chunk and stops undispatched work", async () => {
@@ -262,6 +272,7 @@ test("a sibling rejecting on abort cannot replace the original classifier failur
 	expect(calls).toHaveLength(2);
 	expect(result).toBe(notice("primary failure", "defaultDecisionModelProvider"));
 	expect(recorded.calls).toEqual(["started 2", "ended 0"]);
+	expect(recorded.ends[0].unreportedCalls).toHaveLength(2);
 });
 
 test("the task text and each item's stub and excerpt reach the wire, and nothing else", async () => {
@@ -436,12 +447,14 @@ test("a chunk not started at the deadline is never sent and shows the deadline's
 		},
 	});
 
+	const recorded = observer();
 	const message = await rejectionOf(
-		createPiJevScorerAdapter(ctx, { ...CONFIG, classifierTimeoutMs: 20 }).score(request),
+		createPiJevScorerAdapter(ctx, { ...CONFIG, classifierTimeoutMs: 20 }, recorded.observer).score(request),
 	);
 
 	expect(message).toBe(notice(DEADLINE, "classifierTimeoutMs", { ...CONFIG, classifierTimeoutMs: 20 }));
 	expect(calls).toHaveLength(8);
+	expect(recorded.ends[0].unreportedCalls).toHaveLength(8);
 });
 
 test("an unchunkable request makes one call carrying every item", async () => {
