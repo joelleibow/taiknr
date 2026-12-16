@@ -734,6 +734,105 @@ test("a listed switch aborts the classifier signal without aborting Pi or carryi
 	expect(after[0]).toBeUndefined();
 });
 
+test("a tree return restores the file-only summary for the exact preceding assistant", async () => {
+	writeFileSync(
+		join(agentDirectory, CONFIG_FILE_NAME),
+		JSON.stringify({
+			decisionThreshold: 0,
+			defaultDecisionModelProvider: "test-provider",
+			defaultDecisionModel: "test-model",
+		}),
+	);
+	const fake = createFakePi();
+	const manager = SessionManager.inMemory();
+	const itemId = manager.appendMessage({
+		role: "toolResult",
+		toolCallId: "call",
+		toolName: "bash",
+		content: [{ type: "text", text: "raw" }],
+		isError: false,
+		timestamp: 0,
+	});
+	manager.appendCustomEntry(TAIKNR_SIDE_STORE_TYPE, [
+		{ id: itemId, toolName: "bash", argsSummary: "", isError: false, stub: "stub", rawText: "raw" },
+	]);
+	manager.appendContextEdit(itemId, { content: [{ type: "text", text: "stub" }] });
+	manager.appendMessage({ role: "user", content: "first", timestamp: 1 });
+	const assistant = (text: string, timestamp: number) => ({
+		role: "assistant" as const,
+		content: [{ type: "text" as const, text }],
+		api: "openai-completions" as const,
+		provider: "p",
+		model: "active",
+		usage: {
+			input: 10,
+			output: 1,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 11,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+		stopReason: "stop" as const,
+		timestamp,
+	});
+	const first = manager.appendMessage(assistant("first answer", 2));
+	manager.appendCustomEntry(TAIKNR_SUMMARY_ENTRY_TYPE, {
+		assistantEntryId: first,
+		text: "Goal: first summary",
+		spendDollars: 0,
+	});
+	manager.appendMessage({ role: "user", content: "second", timestamp: 3 });
+	const second = manager.appendMessage(assistant("second answer", 4));
+	manager.appendCustomEntry(TAIKNR_SUMMARY_ENTRY_TYPE, {
+		assistantEntryId: second,
+		text: "Goal: second summary",
+		spendDollars: 0,
+	});
+	const summarizer = createSummarizerFake();
+	const questions: string[] = [];
+	const registry = {
+		...summarizer.modelRegistry,
+		findOfType: () => MODEL,
+		classify: (_model: unknown, request: unknown) => {
+			questions.push(JSON.stringify(request));
+			return Promise.resolve(answered(request));
+		},
+	};
+	const active = { provider: "p", id: "active" };
+	const context = () =>
+		createContextStub({
+			cwd: workDirectory,
+			trusted: false,
+			model: active,
+			branch: manager.getBranch(),
+			entries: manager.getEntries(),
+			contextWindow: 200_000,
+			modelRegistry: registry,
+		});
+	taiknr(fake.pi);
+	const dispatch = async (name: string, event: unknown) => {
+		const ctx = context();
+		for (const registration of fake.registered.filter(({ event: registered }) => registered === name))
+			await registration.handler(event, ctx);
+	};
+	await dispatch("session_start", { type: "session_start", reason: "startup" });
+	manager.branch(first);
+	await dispatch("session_tree", { type: "session_tree" });
+	manager.branch(second);
+	await dispatch("session_tree", { type: "session_tree" });
+	manager.branch(first);
+	await dispatch("session_tree", { type: "session_tree" });
+	expect(
+		manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === TAIKNR_SUMMARY_ENTRY_TYPE),
+	).toBe(false);
+	manager.appendMessage({ role: "user", content: "new question", timestamp: 5 });
+	await dispatch("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 5 });
+	await dispatch("context_with_system", { type: "context_with_system", messages: [prompt("new question", 5)] });
+	expect(questions).toHaveLength(1);
+	expect(questions[0]).toContain("Goal: first summary");
+	expect(questions[0]).not.toContain("Goal: second summary");
+});
+
 test("a settled listed-model run neither starts nor stores a summary", async () => {
 	writeFileSync(
 		join(agentDirectory, CONFIG_FILE_NAME),
