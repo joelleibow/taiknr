@@ -734,6 +734,43 @@ test("a listed switch aborts the classifier signal without aborting Pi or carryi
 	expect(after[0]).toBeUndefined();
 });
 
+test("a settled listed-model run neither starts nor stores a summary", async () => {
+	writeFileSync(
+		join(agentDirectory, CONFIG_FILE_NAME),
+		JSON.stringify({
+			disabledModels: ["p/listed"],
+			conversationSummaryEnabled: true,
+			conversationSummaryProvider: SUMMARIZER_TEST_PROVIDER,
+			conversationSummaryModel: SUMMARIZER_TEST_MODEL,
+		}),
+	);
+	const fake = createFakePi();
+	const { branch } = branchOf();
+	const summarizer = createSummarizerFake();
+	const listed = { provider: "p", id: "listed" };
+	const context = () =>
+		createContextStub({
+			cwd: workDirectory,
+			trusted: false,
+			model: listed,
+			branch,
+			modelRegistry: summarizer.modelRegistry,
+		});
+	taiknr(fake.pi);
+	const dispatch = async (name: string, event: unknown) => {
+		const ctx = context();
+		for (const registration of fake.registered.filter(({ event: registered }) => registered === name))
+			await registration.handler(event, ctx);
+	};
+	await dispatch("session_start", { type: "session_start", reason: "startup" });
+	await dispatch("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 0 });
+	await dispatch("turn_end", { type: "turn_end", turnIndex: 0, toolResults: [], toolResultEntryIds: [] });
+	await dispatch("agent_end", { type: "agent_end", messages: [] });
+	await dispatch("agent_settled", { type: "agent_settled", aborted: false });
+	expect(summarizer.calls).toEqual([]);
+	expect(fake.appended.filter(({ customType }) => customType === TAIKNR_SUMMARY_ENTRY_TYPE)).toEqual([]);
+});
+
 test("a listed switch cancels a summary and a later admitted run stores the next exact-key summary", async () => {
 	writeFileSync(
 		join(agentDirectory, CONFIG_FILE_NAME),
