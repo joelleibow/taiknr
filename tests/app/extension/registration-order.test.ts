@@ -375,6 +375,39 @@ test("listed model changes and inactive navigation stay silent until current-bra
 	expect(fake.emitted.filter(({ channel }) => channel === "jefferson:registration")).toHaveLength(1);
 });
 
+test("model selection uses the original config until the next session start", async () => {
+	const configPath = join(agentDirectory, CONFIG_FILE_NAME);
+	writeFileSync(configPath, JSON.stringify({ disabledModels: ["p/listed"] }));
+	const fake = createFakePi();
+	const active = { provider: "p", id: "active" };
+	const listed = { provider: "p", id: "listed" };
+	const notices: string[] = [];
+	const context = (model: typeof active) =>
+		createContextStub({ cwd: workDirectory, trusted: false, model, notify: (message) => notices.push(message) });
+	taiknr(fake.pi);
+	const dispatch = async (name: string, event: unknown, ctx: ReturnType<typeof context>) => {
+		for (const registration of fake.registered.filter(({ event: registered }) => registered === name))
+			await registration.handler(event, ctx);
+	};
+	await dispatch("session_start", { type: "session_start", reason: "startup" }, context(active));
+	writeFileSync(configPath, "{invalid");
+	await expect(
+		dispatch(
+			"model_select",
+			{ type: "model_select", model: listed, previousModel: active, source: "set" },
+			context(listed),
+		),
+	).resolves.toBeUndefined();
+	const command = fake.commands[0]?.options as { handler: (args: string, ctx: unknown) => Promise<void> };
+	await command.handler("session", context(listed));
+	expect(notices).toHaveLength(1);
+	expect(notices[0]).toContain("p/listed");
+	expect(notices[0]).toContain("disabledModels");
+	await expect(dispatch("session_start", { type: "session_start", reason: "reload" }, context(listed))).rejects.toThrow(
+		CONFIG_FILE_NAME,
+	);
+});
+
 test("a never-admitted listed turn cannot settle after activation in the run tail", async () => {
 	writeFileSync(
 		join(agentDirectory, CONFIG_FILE_NAME),
@@ -705,6 +738,126 @@ test("switching to a listed model immediately clears only a running scoring indi
 	resolveAnswer?.(answered(question));
 	await inFlight;
 	expect(fake.emitted.slice(before)).toHaveLength(2);
+});
+
+test("a returned recall list stays accepted when listing blocks its payload and response hooks", async () => {
+	writeFileSync(
+		join(agentDirectory, CONFIG_FILE_NAME),
+		JSON.stringify({
+			decisionThreshold: 0,
+			defaultDecisionModelProvider: "test-provider",
+			defaultDecisionModel: "test-model",
+			disabledModels: ["anthropic/listed"],
+		}),
+	);
+	const fake = createFakePi();
+	const { branch } = branchOf();
+	const active = {
+		provider: "anthropic",
+		id: "claude-haiku-4-5",
+		api: "anthropic-messages",
+		baseUrl: "https://api.anthropic.com",
+	};
+	const listed = {
+		provider: "anthropic",
+		id: "listed",
+		api: "anthropic-messages",
+		baseUrl: "https://api.anthropic.com",
+	};
+	const registry = {
+		findOfType: () => MODEL,
+		classify: (_model: unknown, request: unknown) => Promise.resolve(answered(request)),
+	};
+	const context = (model: typeof active | typeof listed) =>
+		createContextStub({
+			cwd: workDirectory,
+			trusted: false,
+			model,
+			branch,
+			contextWindow: 200_000,
+			modelRegistry: registry,
+		});
+	taiknr(fake.pi);
+	const dispatch = async (name: string, event: unknown, ctx: ReturnType<typeof context>) => {
+		const results: unknown[] = [];
+		for (const registration of fake.registered.filter(({ event: registered }) => registered === name))
+			results.push(await registration.handler(event, ctx));
+		return results;
+	};
+	await dispatch("session_start", { type: "session_start", reason: "startup" }, context(active));
+	await dispatch("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 0 }, context(active));
+	const request = await dispatch(
+		"context_with_system",
+		{ type: "context_with_system", messages: [prompt("first", 1)] },
+		context(active),
+	);
+	const accepted = (request[1] as { messages: Messages }).messages;
+	const snapshot = structuredClone(accepted);
+	const user = accepted[0];
+	if (user.role !== "user" || !Array.isArray(user.content)) throw new Error("missing recalled user");
+	const block = user.content.at(-1);
+	if (block?.type !== "text") throw new Error("missing recall block");
+	const marker = { type: "ephemeral", ttl: "1h" };
+	const text = (value: string, marked = false) => ({
+		type: "text",
+		text: value,
+		...(marked ? { cache_control: marker } : {}),
+	});
+	const base = { model: active.id, max_tokens: 32_000, system: [text("identity", true), text("rules")], tools: [] };
+	const payload = {
+		...base,
+		system: [text("identity", true), text("rules", true)],
+		messages: [{ role: "user", content: [text("first"), text(block.text, true)] }],
+	};
+	await dispatch(
+		"model_select",
+		{ type: "model_select", model: listed, previousModel: active, source: "set" },
+		context(listed),
+	);
+	const edit = await dispatch("before_provider_request", { type: "before_provider_request", payload }, context(listed));
+	expect(edit).toEqual([undefined]);
+	await dispatch(
+		"message_end",
+		{
+			type: "message_end",
+			message: {
+				role: "assistant",
+				stopReason: "stop",
+				usage: {
+					input: 10,
+					output: 1,
+					cacheRead: 0,
+					cacheWrite: 0,
+					totalTokens: 11,
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+				},
+			},
+		},
+		context(listed),
+	);
+	expect(accepted).toEqual(snapshot);
+	await dispatch(
+		"model_select",
+		{ type: "model_select", model: active, previousModel: listed, source: "set" },
+		context(active),
+	);
+	await dispatch("agent_end", { type: "agent_end", messages: [] }, context(active));
+	await dispatch("turn_start", { type: "turn_start", turnIndex: 1, timestamp: 1 }, context(active));
+	const handoff = {
+		...base,
+		messages: [
+			{ role: "user", content: [text("first")] },
+			{ role: "assistant", content: [text("reply")] },
+			{ role: "user", content: [text("next", true)] },
+		],
+	};
+	const after = await dispatch(
+		"before_provider_request",
+		{ type: "before_provider_request", payload: handoff },
+		context(active),
+	);
+	expect(after).toEqual([undefined]);
+	expect(accepted).toEqual(snapshot);
 });
 
 test("a listed switch aborts the classifier signal without aborting Pi or carrying prior placement", async () => {
