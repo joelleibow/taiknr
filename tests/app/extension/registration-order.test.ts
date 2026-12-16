@@ -895,10 +895,20 @@ test("an unlisted switch reuses recall and counts the classifier cost once", asy
 	const second = { provider: "p", id: "second" };
 	let calls = 0;
 	const registry = {
-		findOfType: () => MODEL,
+		findOfType: () => ({
+			...MODEL,
+			type: "classifier",
+			name: "test classifier",
+			baseUrl: "http://127.0.0.1:9",
+			input: ["text"],
+			cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 262144,
+		}),
 		classify: (_model: unknown, request: unknown) => {
 			calls++;
-			return Promise.resolve({ ...answered(request), usage: { cost: { total: 0.25 } } });
+			return Promise.resolve(
+				calls === 1 ? { ...answered(request), usage: { cost: { total: 0.25 } } } : answered(request),
+			);
 		},
 	};
 	const context = (model: typeof first) =>
@@ -947,12 +957,22 @@ test("an unlisted switch reuses recall and counts the classifier cost once", asy
 	expect(field("spendDollars")).toBe(0.25);
 	expect(field("trueTotalDollars")).toBe(1.25);
 	expect(fake.emitted.filter(({ channel }) => channel === "jefferson:registration")).toHaveLength(1);
+	await dispatch(
+		"context_with_system",
+		{ type: "context_with_system", messages: [prompt("new question", 11)] },
+		context(second),
+	);
+	expect(calls).toBe(2);
+	expect(field("spendDollars")).toBe(0.25);
+	expect(field("unreportedCalls")).toBe(1);
+	expect(field("unpricedCalls")).toBe(0);
 	await dispatch("agent_end", { type: "agent_end", messages: [] }, context(second));
 	const settled = { type: "agent_settled", aborted: false };
 	await dispatch("agent_settled", settled, context(second));
 	const rounds = fake.appended.filter(({ customType }) => customType === TAIKNR_ROUND_RECORD_TYPE);
 	expect(rounds).toHaveLength(1);
-	expect(rounds[0].data).toMatchObject({ deltas: { spendDollars: 0.25 } });
+	expect(rounds[0].data).toMatchObject({ deltas: { spendDollars: 0.25, unpricedCalls: 0 } });
+	expect((rounds[0].data as { deltas: { unreportedCalls: unknown[] } }).deltas.unreportedCalls).toHaveLength(1);
 });
 
 test("switching while no scoring runs leaves the display unchanged", async () => {

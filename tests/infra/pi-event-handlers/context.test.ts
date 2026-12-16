@@ -589,7 +589,15 @@ test.each([
 		});
 		registerPayloadCacheCommitHandler(createGatedPi(fake.pi, session), payloadCache);
 
-		await fire(context([], window), [...messages]);
+		const request = fire(context([], window), [...messages]);
+		expect(payloadCache).toEqual({
+			recallBlock: null,
+			carrier,
+			nextCarrier: null,
+			applied: null,
+			responsePlacement: null,
+		});
+		await request;
 		expect(payloadCache).toEqual({
 			recallBlock: _case === "ordinary" ? formatRecalledContext([item]) : null,
 			carrier,
