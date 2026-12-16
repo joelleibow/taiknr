@@ -949,6 +949,47 @@ test("continuing after compaction prunes staged items while retaining the live t
 	expect(conversation.current().round.heldBack).toBe(25);
 });
 
+test("a continued two-compaction path retains only live tally for held committed items", () => {
+	const path = [
+		toolResult("p1"),
+		toolResult("a1"),
+		user("u1"),
+		compaction("c1", "u1"),
+		toolResult("p2"),
+		toolResult("a2"),
+		user("u2"),
+		toolResult("p3"),
+		toolResult("a3"),
+		compaction("c2", "u2"),
+	];
+	const conversation = holderOf({
+		...emptyState(),
+		turnOrdinal: 9,
+		recalledTurns: { a1: 2, a2: 5, a3: 7, p2: 11 },
+		pendingItems: [pendingItem("p1"), pendingItem("p2"), pendingItem("p3")],
+	});
+	const persisted = recordOf({}, { turnOrdinal: 4, recalledTurns: { a2: 1, a3: 1 } });
+	const store = new InMemoryArchiveStore();
+	const { summary } = summaryOf();
+	restoreConversation(
+		{ kind: "resume", anchorLeafId: "u1", summary },
+		{
+			conversation,
+			store,
+			records: recordsOf({ pathRecords: [{ entryId: "u2", data: persisted }] }),
+			sessionReader: readerOf({ path, batches: [[archived("a1"), archived("a2"), archived("a3")]] }),
+			estimator: ESTIMATOR,
+		},
+	);
+	const state = conversation.current();
+	expect(state.pendingItems.map((item) => item.id)).toEqual(["p2", "p3"]);
+	expect(state.marks.has("p2")).toBe(true);
+	expect(state.marks.has("a2")).toBe(true);
+	expect(store.getAll().map((item) => item.id)).toEqual(["a2", "a3"]);
+	expect(state.turnOrdinal).toBe(9);
+	expect(state.recalledTurns).toEqual({ a2: 5, a3: 7 });
+});
+
 test("a tree jump prunes p1 from the pending list and marks p2 on the new path", () => {
 	const path = twoCompactionPendingPath();
 	const { summary } = summaryOf();
