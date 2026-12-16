@@ -5,7 +5,7 @@ import { type ContextWithSystemEvent, type SessionEntry, SessionManager } from "
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import taiknr from "../../../src/app/extension/taiknr.js";
 import { CONFIG_FILE_NAME } from "../../../src/config/taiknr-config.js";
-import { TAIKNR_ROUND_RECORD_TYPE } from "../../../src/domain/conversation-record.js";
+import { TAIKNR_ROUND_RECORD_TYPE, TAIKNR_SUMMARY_ENTRY_TYPE } from "../../../src/domain/conversation-record.js";
 import { TAIKNR_SIDE_STORE_TYPE } from "../../../src/infra/adapters/pi-archive-adapter.js";
 import { createContextStub, createFakePi, type FakePi } from "../../support/fake-pi.js";
 import {
@@ -732,6 +732,143 @@ test("a listed switch aborts the classifier signal without aborting Pi or carryi
 		context(active),
 	);
 	expect(after[0]).toBeUndefined();
+});
+
+test("a listed switch cancels a summary and a later admitted run stores the next exact-key summary", async () => {
+	writeFileSync(
+		join(agentDirectory, CONFIG_FILE_NAME),
+		JSON.stringify({
+			decisionThreshold: 0,
+			defaultDecisionModelProvider: "test-provider",
+			defaultDecisionModel: "test-model",
+			disabledModels: ["p/listed"],
+			conversationSummaryEnabled: true,
+			conversationSummaryProvider: SUMMARIZER_TEST_PROVIDER,
+			conversationSummaryModel: SUMMARIZER_TEST_MODEL,
+		}),
+	);
+	const fake = createFakePi();
+	const manager = SessionManager.inMemory();
+	const itemId = manager.appendMessage({
+		role: "toolResult",
+		toolCallId: "call",
+		toolName: "bash",
+		content: [{ type: "text", text: "raw" }],
+		isError: false,
+		timestamp: 0,
+	});
+	manager.appendCustomEntry(TAIKNR_SIDE_STORE_TYPE, [
+		{ id: itemId, toolName: "bash", argsSummary: "", isError: false, stub: "stub", rawText: "raw" },
+	]);
+	manager.appendContextEdit(itemId, { content: [{ type: "text", text: "stub" }] });
+	manager.appendMessage({ role: "user", content: "old question", timestamp: 1 });
+	const assistantId = manager.appendMessage({
+		role: "assistant",
+		content: [{ type: "text", text: "old answer" }],
+		api: "openai-completions",
+		provider: "p",
+		model: "active",
+		usage: {
+			input: 10,
+			output: 1,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 11,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+		stopReason: "stop",
+		timestamp: 2,
+	});
+	const summarizer = createSummarizerFake();
+	summarizer.answer("hang");
+	const questions: string[] = [];
+	const registry = {
+		...summarizer.modelRegistry,
+		findOfType: () => MODEL,
+		classify: (_model: unknown, request: unknown) => {
+			questions.push(JSON.stringify(request));
+			return Promise.resolve(answered(request));
+		},
+	};
+	const active = { provider: "p", id: "active" };
+	const listed = { provider: "p", id: "listed" };
+	const notices: string[] = [];
+	const context = (model: typeof active) =>
+		createContextStub({
+			cwd: workDirectory,
+			trusted: false,
+			model,
+			branch: manager.getBranch(),
+			entries: manager.getEntries(),
+			contextWindow: 200_000,
+			modelRegistry: registry,
+			notify: (message) => notices.push(message),
+		});
+	const append = fake.pi.appendEntry.bind(fake.pi);
+	fake.pi.appendEntry = (customType: string, data?: unknown) => {
+		append(customType, data);
+		return manager.appendCustomEntry(customType, data);
+	};
+	taiknr(fake.pi);
+	const dispatch = async (name: string, event: unknown, ctx: ReturnType<typeof context>) => {
+		for (const registration of fake.registered.filter(({ event: registered }) => registered === name))
+			await registration.handler(event, ctx);
+	};
+	await dispatch("session_start", { type: "session_start", reason: "startup" }, context(active));
+	await dispatch("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 0 }, context(active));
+	await dispatch("agent_end", { type: "agent_end", messages: [] }, context(active));
+	await dispatch("agent_settled", { type: "agent_settled", aborted: false }, context(active));
+	await vi.waitFor(() => expect(summarizer.calls).toHaveLength(1));
+	const signal = summarizer.calls[0].options.signal;
+	expect(signal?.aborted).toBe(false);
+	await dispatch(
+		"model_select",
+		{ type: "model_select", model: listed, previousModel: active, source: "set" },
+		context(listed),
+	);
+	expect(signal?.aborted).toBe(true);
+	await vi.waitFor(() =>
+		expect(fake.appended.filter(({ customType }) => customType === TAIKNR_SUMMARY_ENTRY_TYPE)).toEqual([]),
+	);
+	expect(notices).toEqual([]);
+	await dispatch(
+		"model_select",
+		{ type: "model_select", model: active, previousModel: listed, source: "set" },
+		context(active),
+	);
+	const summaryOffset = fake.emitted.length;
+	summarizer.answer({ text: "Goal: resumed summary", input: 100, costTotal: 0.15 });
+	await dispatch("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 3 }, context(active));
+	await dispatch("agent_end", { type: "agent_end", messages: [] }, context(active));
+	await dispatch("agent_settled", { type: "agent_settled", aborted: false }, context(active));
+	await vi.waitFor(() =>
+		expect(fake.appended.filter(({ customType }) => customType === TAIKNR_SUMMARY_ENTRY_TYPE)).toHaveLength(1),
+	);
+	expect(summarizer.calls).toHaveLength(2);
+	expect(
+		fake.emitted
+			.slice(summaryOffset)
+			.filter(
+				({ channel, data }) =>
+					channel === "jefferson:update" && ["recallRunning", "recallIds"].includes((data as { field: string }).field),
+			),
+	).toEqual([]);
+	const summary = fake.appended.find(({ customType }) => customType === TAIKNR_SUMMARY_ENTRY_TYPE);
+	expect(summary?.data).toMatchObject({ assistantEntryId: assistantId, text: "Goal: resumed summary" });
+	const rounds = fake.appended.filter(({ customType }) => customType === TAIKNR_ROUND_RECORD_TYPE);
+	expect(rounds).toHaveLength(2);
+	expect(rounds[1].data).toMatchObject({ deltas: { cancelledSummaries: 1 } });
+	expect((rounds[1].data as { deltas: { unreportedCalls: unknown[] } }).deltas.unreportedCalls).toHaveLength(1);
+	manager.appendMessage({ role: "user", content: "new question", timestamp: 4 });
+	await dispatch("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 4 }, context(active));
+	await dispatch(
+		"context_with_system",
+		{ type: "context_with_system", messages: [prompt("new question", 4)] },
+		context(active),
+	);
+	expect(questions).toHaveLength(1);
+	expect(questions[0]).toContain("Goal: resumed summary");
+	expect(notices).toEqual([]);
 });
 
 test("a late old scoring cannot clear a successor or publish its request figures", async () => {
