@@ -375,6 +375,90 @@ test("listed model changes and inactive navigation stay silent until current-bra
 	expect(fake.emitted.filter(({ channel }) => channel === "jefferson:registration")).toHaveLength(1);
 });
 
+test("an unlisted switch reuses recall and counts the classifier cost once", async () => {
+	writeFileSync(
+		join(agentDirectory, CONFIG_FILE_NAME),
+		JSON.stringify({
+			decisionThreshold: 0,
+			defaultDecisionModelProvider: "test-provider",
+			defaultDecisionModel: "test-model",
+			disabledModels: ["p/listed"],
+		}),
+	);
+	const fake = createFakePi();
+	const { branch: initialBranch } = branchOf();
+	const branch = initialBranch.map((entry) =>
+		entry.type === "message" && entry.message.role === "assistant"
+			? {
+					...entry,
+					message: {
+						...entry.message,
+						usage: { ...entry.message.usage, cost: { ...entry.message.usage.cost, total: 1 } },
+					},
+				}
+			: entry,
+	);
+	const first = { provider: "p", id: "first" };
+	const second = { provider: "p", id: "second" };
+	let calls = 0;
+	const registry = {
+		findOfType: () => MODEL,
+		classify: (_model: unknown, request: unknown) => {
+			calls++;
+			return Promise.resolve({ ...answered(request), usage: { cost: { total: 0.25 } } });
+		},
+	};
+	const context = (model: typeof first) =>
+		createContextStub({
+			cwd: workDirectory,
+			trusted: false,
+			model,
+			branch,
+			contextWindow: 200_000,
+			modelRegistry: registry,
+		});
+	taiknr(fake.pi);
+	const dispatch = async (name: string, event: unknown, ctx: ReturnType<typeof context>) => {
+		const results: unknown[] = [];
+		for (const registration of fake.registered.filter(({ event: registered }) => registered === name)) {
+			results.push(await registration.handler(event, ctx));
+		}
+		return results;
+	};
+	const field = (name: string) =>
+		(
+			fake.emitted
+				.filter(({ channel, data }) => channel === "jefferson:update" && (data as { field?: string }).field === name)
+				.at(-1)?.data as { value?: number } | undefined
+		)?.value;
+	await dispatch("session_start", { type: "session_start", reason: "startup" }, context(first));
+	await dispatch("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 0 }, context(first));
+	const request = { type: "context_with_system", messages: [prompt("same question", 10)] };
+	const original = await dispatch("context_with_system", request, context(first));
+	const originalMessages = (original[1] as { messages: Messages }).messages;
+	expect(JSON.stringify(originalMessages)).toContain("<recalled_context>");
+	expect(calls).toBe(1);
+	expect(field("spendDollars")).toBe(0.25);
+	expect(field("trueTotalDollars")).toBe(1.25);
+	await dispatch(
+		"model_select",
+		{ type: "model_select", model: second, previousModel: first, source: "set" },
+		context(second),
+	);
+	const repeated = await dispatch("context_with_system", request, context(second));
+	expect((repeated[1] as { messages: Messages }).messages).toEqual(originalMessages);
+	expect(calls).toBe(1);
+	expect(field("spendDollars")).toBe(0.25);
+	expect(field("trueTotalDollars")).toBe(1.25);
+	expect(fake.emitted.filter(({ channel }) => channel === "jefferson:registration")).toHaveLength(1);
+	await dispatch("agent_end", { type: "agent_end", messages: [] }, context(second));
+	const settled = { type: "agent_settled", aborted: false };
+	await dispatch("agent_settled", settled, context(second));
+	const rounds = fake.appended.filter(({ customType }) => customType === TAIKNR_ROUND_RECORD_TYPE);
+	expect(rounds).toHaveLength(1);
+	expect(rounds[0].data).toMatchObject({ deltas: { spendDollars: 0.25 } });
+});
+
 test("switching while no scoring runs leaves the display unchanged", async () => {
 	writeFileSync(join(agentDirectory, CONFIG_FILE_NAME), JSON.stringify({ disabledModels: ["p/listed"] }));
 	const { fake, ctx, dispatch } = drive();
