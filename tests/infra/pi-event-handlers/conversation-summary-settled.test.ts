@@ -1,4 +1,4 @@
-import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import { expect, test, vi } from "vitest";
 import { createConversationStateHolder } from "../../../src/app/extension/conversation-state-holder.js";
 import { createConversationSummaryState } from "../../../src/app/extension/conversation-summary-state.js";
@@ -137,6 +137,66 @@ test("H5: a stored summary is keyed on the newest assistant entry and its facts 
 	]);
 	expect(conversation.current().fileTotals.spendDollars).toBe(0.0021);
 	expect(conversation.current().round.spendDollars).toBe(0);
+});
+
+test("an idle summary appends at the current leaf while retaining its original assistant key", async () => {
+	const fake = createFakePi();
+	const session = createSessionConfig();
+	session.assign({ status: "ready", config: CONFIG });
+	session.openTurn();
+	session.closeTurn();
+	const manager = SessionManager.inMemory();
+	manager.appendMessage({ role: "user", content: "first", timestamp: 1 });
+	const assistantId = manager.appendMessage({
+		role: "assistant",
+		content: [{ type: "text", text: "answer" }],
+		api: "openai-completions",
+		provider: "p",
+		model: "m",
+		usage: {
+			input: 1,
+			output: 1,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 2,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+		stopReason: "stop",
+		timestamp: 2,
+	});
+	const summary = createConversationSummaryState();
+	const conversation = createConversationStateHolder();
+	const summarizer = createSummarizerFake();
+	summarizer.answer({ text: "Goal: g", input: 100, costTotal: 0.25 });
+	const append = fake.pi.appendEntry.bind(fake.pi);
+	fake.pi.appendEntry = (customType: string, data?: unknown) => {
+		append(customType, data);
+		return manager.appendCustomEntry(customType, data);
+	};
+	registerConversationSummarySettledHandler(createGatedPi(fake.pi, session, "settled-producer"), {
+		config: session,
+		summary,
+		captureConversation: () => conversation,
+	});
+	const ctx = createContextStub({
+		cwd: ".",
+		trusted: false,
+		branch: manager.getBranch(),
+		modelRegistry: summarizer.modelRegistry,
+	});
+	const result = fake.registered[0].handler({ type: "agent_settled", aborted: false }, ctx);
+	expect(result).toBeUndefined();
+	expect(summary.current()).toBeUndefined();
+	const newLeaf = manager.appendMessage({ role: "user", content: "later", timestamp: 3 });
+	await vi.waitFor(() => expect(summaryEntries(fake)).toHaveLength(1));
+	const entry = manager
+		.getEntries()
+		.find((candidate) => candidate.type === "custom" && candidate.customType === TAIKNR_SUMMARY_ENTRY_TYPE);
+	expect(entry?.parentId).toBe(newLeaf);
+	expect(entry).toMatchObject({ data: { assistantEntryId: assistantId, text: "Goal: g", spendDollars: 0.25 } });
+	expect(conversation.current().fileTotals.spendDollars).toBe(0.25);
+	expect(conversation.current().round.spendDollars).toBe(0);
+	expect(summary.current()).toEqual({ key: assistantId, text: "Goal: g" });
 });
 
 test("a prepared stored result revoked before commit accrues spend without text, entry or notice", async () => {
