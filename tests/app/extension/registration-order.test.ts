@@ -7,6 +7,7 @@ import taiknr from "../../../src/app/extension/taiknr.js";
 import { CONFIG_FILE_NAME } from "../../../src/config/taiknr-config.js";
 import { TAIKNR_ROUND_RECORD_TYPE, TAIKNR_SUMMARY_ENTRY_TYPE } from "../../../src/domain/conversation-record.js";
 import { TAIKNR_SIDE_STORE_TYPE } from "../../../src/infra/adapters/pi-archive-adapter.js";
+import { readPiTotal } from "../../../src/infra/adapters/pi-session-totals-adapter.js";
 import { createContextStub, createFakePi, type FakePi } from "../../support/fake-pi.js";
 import {
 	createSummarizerFake,
@@ -747,6 +748,60 @@ test("an aborted admitted turn settles once without a pre-settlement delivery", 
 	expect(fake.appended.filter(({ customType }) => customType === TAIKNR_ROUND_RECORD_TYPE)).toHaveLength(1);
 });
 
+test("idle selection restores immediately after before-agent-start or standalone compaction", async () => {
+	writeFileSync(join(agentDirectory, CONFIG_FILE_NAME), JSON.stringify({ disabledModels: ["p/listed"] }));
+	const fake = createFakePi();
+	const { branch } = branchOf();
+	const active = { provider: "p", id: "active" };
+	const listed = { provider: "p", id: "listed" };
+	const notices: string[] = [];
+	let reads = 0;
+	const context = (model: typeof active) => {
+		const ctx = createContextStub({
+			cwd: workDirectory,
+			trusted: false,
+			model,
+			branch,
+			notify: (message) => notices.push(message),
+		});
+		const getBranch = ctx.sessionManager.getBranch.bind(ctx.sessionManager);
+		Object.assign(ctx.sessionManager, {
+			getBranch: () => {
+				reads++;
+				return getBranch();
+			},
+		});
+		return ctx;
+	};
+	taiknr(fake.pi);
+	const dispatch = async (name: string, event: unknown, ctx: ReturnType<typeof context>) => {
+		for (const registration of fake.registered.filter(({ event: registered }) => registered === name))
+			await registration.handler(event, ctx);
+	};
+	const command = fake.commands[0]?.options as { handler: (args: string, ctx: unknown) => Promise<void> };
+	await dispatch("session_start", { type: "session_start", reason: "startup" }, context(active));
+	for (const idleEvent of ["before_agent_start", "session_compact"]) {
+		await dispatch(
+			"model_select",
+			{ type: "model_select", model: listed, previousModel: active, source: "set" },
+			context(listed),
+		);
+		const beforeIdle = reads;
+		await dispatch(idleEvent, { type: idleEvent }, context(listed));
+		expect(reads).toBe(beforeIdle);
+		const offset = fake.emitted.length;
+		await dispatch(
+			"model_select",
+			{ type: "model_select", model: active, previousModel: listed, source: "set" },
+			context(active),
+		);
+		expect(reads).toBeGreaterThan(beforeIdle);
+		expect(fake.emitted.length).toBeGreaterThan(offset);
+		await command.handler("session", context(active));
+		expect(notices.at(-1)).toContain("taiknr session");
+	}
+});
+
 test("pending activation survives both settlement callbacks and an idle gap", async () => {
 	writeFileSync(join(agentDirectory, CONFIG_FILE_NAME), JSON.stringify({ disabledModels: ["p/listed"] }));
 	const fake = createFakePi();
@@ -877,7 +932,10 @@ test("an unlisted switch reuses recall and counts the classifier cost once", asy
 	expect(JSON.stringify(originalMessages)).toContain("<recalled_context>");
 	expect(calls).toBe(1);
 	expect(field("spendDollars")).toBe(0.25);
+	const piTotal = readPiTotal(context(first)).costDollars;
+	expect(piTotal).toBe(1);
 	expect(field("trueTotalDollars")).toBe(1.25);
+	expect(Number(field("trueTotalDollars")) - piTotal).toBe(0.25);
 	await dispatch(
 		"model_select",
 		{ type: "model_select", model: second, previousModel: first, source: "set" },
