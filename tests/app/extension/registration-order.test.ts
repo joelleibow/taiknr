@@ -161,6 +161,21 @@ function drive() {
 	return { fake, summarizer, signals, requests, classify, dispatch, branch, assistantId, order, ctx };
 }
 
+test("a fresh session clears the previous session's recall cache", async () => {
+	const { classify, dispatch } = drive();
+	const request = { type: "context_with_system", messages: [prompt("same question")] };
+	await dispatch("session_start", { type: "session_start", reason: "startup" });
+	await dispatch("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 0 });
+	await dispatch("context_with_system", request);
+	await dispatch("context_with_system", request);
+	expect(classify).toHaveBeenCalledTimes(1);
+
+	await dispatch("session_start", { type: "session_start", reason: "reload" });
+	await dispatch("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 0 });
+	await dispatch("context_with_system", request);
+	expect(classify).toHaveBeenCalledTimes(2);
+});
+
 test("listed startup stays silent and first idle selection restores before one display installation", () => {
 	writeFileSync(join(agentDirectory, CONFIG_FILE_NAME), JSON.stringify({ disabledModels: ["p/listed"] }));
 	const fake = createFakePi();
