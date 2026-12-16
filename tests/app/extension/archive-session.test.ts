@@ -24,7 +24,11 @@ import {
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { CONFIG_FILE_NAME } from "../../../src/config/taiknr-config.js";
 import { type ArchivedItem, asArchivedItem } from "../../../src/domain/archived-output.js";
-import { isValidRoundRecord, TAIKNR_ROUND_RECORD_TYPE } from "../../../src/domain/conversation-record.js";
+import {
+	isValidRoundRecord,
+	TAIKNR_PREVIOUS_REQUEST_TYPE,
+	TAIKNR_ROUND_RECORD_TYPE,
+} from "../../../src/domain/conversation-record.js";
 import {
 	readArchiveBatchesFromBranch,
 	TAIKNR_ARCHIVE_BATCH_TYPE,
@@ -186,6 +190,110 @@ test("a switch to a listed model keeps older stubs and does not archive new resu
 	).toEqual([firstId]);
 	expect(contextEdits(session).map(({ targetId }) => targetId)).toEqual([firstId]);
 	expect(ignoredId).not.toBe(firstId);
+});
+
+test("a retry with the same turn index activates after a listed failed attempt", async () => {
+	writeClassifierAgentConfig(agentDirectory, { disabledModels: ["faux/listed"] });
+	const probe: RecallProbe = { before: [], after: [] };
+	const openings: number[] = [];
+	let provider: FauxProviderHandle;
+	const retrySwitch: InlineExtension = (pi) => {
+		pi.on("turn_start", (event) => {
+			openings.push(event.turnIndex);
+		});
+		pi.on("turn_end", async (event) => {
+			if (event.message.role === "assistant" && event.message.stopReason === "error") {
+				await pi.setModel(fauxModel(provider, "active"));
+			}
+		});
+	};
+	const { errors, faux, session } = await sessionHarness(
+		{ workDirectory, agentDirectory },
+		{
+			beforeTaiknr: [beforeProbe(probe), retrySwitch],
+			afterTaiknr: [afterProbe(probe)],
+			settings: { retry: { enabled: true, maxRetries: 2, baseDelayMs: 0 } },
+		},
+	);
+	provider = faux;
+	queueToolRun(faux);
+	await session.prompt("archive first");
+	const archivedId = latestToolResultEntryId(session);
+	await session.setModel(fauxModel(faux, "listed"));
+	openings.length = 0;
+	probe.before.length = 0;
+	probe.after.length = 0;
+	guard.answer((ids) => Object.fromEntries(ids.map((id) => [id, 0.9])));
+	const calls = guard.requests.length;
+	faux.setResponses([
+		fauxAssistantMessage([fauxText("")], { stopReason: "error", errorMessage: "overloaded" }),
+		fauxAssistantMessage([fauxText("ok")], { stopReason: "stop" }),
+	]);
+
+	await session.prompt("retry and recall");
+
+	expect(errors).toEqual([]);
+	expect(openings).toEqual([0, 0]);
+	expect(probe.before).toHaveLength(2);
+	expect(probe.after[0]).toBe(probe.before[0]);
+	expect(recallBlockOf(snapshot(probe.before[1]), snapshot(probe.after[1]))).toContain(archivedId);
+	expect(guard.requests).toHaveLength(calls + 1);
+	expect(
+		sideStoreBatches(session)
+			.flat()
+			.map(({ id }) => id),
+	).toEqual([archivedId]);
+});
+
+test("a tool continuation archives only its admitted result after a listed turn", async () => {
+	writeClassifierAgentConfig(agentDirectory, { disabledModels: ["faux/listed"] });
+	let provider: FauxProviderHandle;
+	const switchAfterGapTool: InlineExtension = (pi) => {
+		pi.on("turn_end", async (event) => {
+			if (event.toolResults.some(({ toolCallId }) => toolCallId === "gap-tool")) {
+				await pi.setModel(fauxModel(provider, "active"));
+			}
+		});
+	};
+	const { errors, faux, session } = await sessionHarness(
+		{ workDirectory, agentDirectory },
+		{ beforeTaiknr: [switchAfterGapTool] },
+	);
+	provider = faux;
+	queueToolRun(faux);
+	await session.prompt("archive first");
+	const firstId = latestToolResultEntryId(session);
+	const roundsBefore = roundRecords(session).length;
+	await session.setModel(fauxModel(faux, "listed"));
+	faux.setResponses([
+		fauxAssistantMessage([fauxToolCall("big_out", {}, { id: "gap-tool" })], { stopReason: "toolUse" }),
+		fauxAssistantMessage([fauxToolCall("big_out", {}, { id: "admitted-tool" })], { stopReason: "toolUse" }),
+		fauxAssistantMessage([fauxText("done")], { stopReason: "stop" }),
+	]);
+
+	await session.prompt("continue with two tools");
+
+	const branch = session.sessionManager.getBranch();
+	const toolIds = branch.flatMap((entry) =>
+		entry.type === "message" && entry.message.role === "toolResult" ? [entry.id] : [],
+	);
+	const assistantIds = branch.flatMap((entry) =>
+		entry.type === "message" && entry.message.role === "assistant" ? [entry.id] : [],
+	);
+	const predecessors = branch.flatMap((entry) =>
+		entry.type === "custom" && entry.customType === TAIKNR_PREVIOUS_REQUEST_TYPE ? [entry.data] : [],
+	);
+	expect(errors).toEqual([]);
+	expect(toolIds).toHaveLength(3);
+	expect(
+		sideStoreBatches(session)
+			.flat()
+			.map(({ id }) => id),
+	).toEqual([firstId, toolIds[2]]);
+	expect(contextEdits(session).map(({ targetId }) => targetId)).toEqual([firstId, toolIds[2]]);
+	expect(roundRecords(session)).toHaveLength(roundsBefore + 1);
+	expect(predecessors.at(-1)).toMatchObject({ assistantEntryId: assistantIds.at(-1) });
+	expect(assistantIds.at(-1)).not.toBe(assistantIds.at(-3));
 });
 
 test("a staged item and its original blocks survive a listed gap until a later admitted settlement", async () => {
