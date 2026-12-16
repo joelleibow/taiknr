@@ -589,6 +589,48 @@ test("a compaction keeps the side-store entry it carried before the kept range",
 	expect(sideStoreBatches(session)).toHaveLength(1);
 });
 
+test("a listed compaction refreshes marked figures and the retained item remains recallable", async () => {
+	writeClassifierAgentConfig(agentDirectory, { disabledModels: ["faux/listed"] });
+	const probe: RecallProbe = { before: [], after: [] };
+	const { bus, session } = busSession({
+		beforeTaiknr: [beforeProbe(probe)],
+		afterTaiknr: [afterProbe(probe)],
+		settings: { compaction: { enabled: false, keepRecentTokens: 0 } },
+	});
+	const harness = await session;
+	await runTwoPrompts(harness);
+	const id = latestToolResultEntryId(harness.session);
+	expect(Number(lastPush(bus)?.tokensHeldBackTurn)).toBeGreaterThan(0);
+	await harness.session.setModel(fauxModel(harness.faux, "listed"));
+	const updates = bus.updates.length;
+	harness.faux.setResponses([
+		fauxAssistantMessage([fauxText("history summary")], { stopReason: "stop" }),
+		fauxAssistantMessage([fauxText("turn prefix summary")], { stopReason: "stop" }),
+	]);
+	await harness.session.compact();
+	expect(bus.updates).toHaveLength(updates);
+	const branch = harness.session.sessionManager.getBranch();
+	const compaction = branch.findLast((entry) => entry.type === "compaction");
+	if (compaction?.type !== "compaction") throw new Error("expected compaction");
+	expect(positionOf(branch, id)).toBeLessThan(positionOf(branch, compaction.firstKeptEntryId));
+	await harness.session.setModel(fauxModel(harness.faux, "active"));
+	expect(lastPush(bus)?.contextTokens).toBe(piEstimateAt(branch, compaction.id));
+	expect(lastPush(bus)?.pendingArchive).toBe(0);
+	expect(postedItems(bus)).toBe(1);
+	guard.answer((ids) => Object.fromEntries(ids.map((itemId) => [itemId, 0.9])));
+	const calls = guard.requests.length;
+	probe.before.length = 0;
+	probe.after.length = 0;
+	harness.faux.setResponses([fauxAssistantMessage([fauxText("done")], { stopReason: "stop" })]);
+	await harness.session.prompt("recall after compaction");
+	expect(harness.errors).toEqual([]);
+	expect(guard.requests).toHaveLength(calls + 1);
+	expect(Object.keys(guard.requests.at(-1)?.body.questions ?? {})).toContain(id);
+	const block = recallBlockOf(snapshot(probe.before[0]), snapshot(probe.after[0]));
+	expect(block).toContain(id);
+	expect(block).toContain(BIG_TEXT);
+});
+
 test("a trusted project file that turns taiknr off leaves the output raw", async () => {
 	mkdirSync(join(workDirectory, CONFIG_DIR_NAME), { recursive: true });
 	writeFileSync(join(workDirectory, CONFIG_DIR_NAME, CONFIG_FILE_NAME), '{"enabled":false}');
