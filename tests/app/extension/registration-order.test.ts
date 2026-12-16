@@ -408,6 +408,165 @@ test("model selection uses the original config until the next session start", as
 	);
 });
 
+test("unsettled scoring spend is not written or restored after shutdown", async () => {
+	writeFileSync(
+		join(agentDirectory, CONFIG_FILE_NAME),
+		JSON.stringify({
+			decisionThreshold: 0,
+			defaultDecisionModelProvider: "test-provider",
+			defaultDecisionModel: "test-model",
+			disabledModels: ["p/listed"],
+		}),
+	);
+	const { branch } = branchOf();
+	const active = { provider: "p", id: "active" };
+	const listed = { provider: "p", id: "listed" };
+	const registry = {
+		findOfType: () => MODEL,
+		classify: (_model: unknown, request: unknown) =>
+			Promise.resolve({ ...answered(request), usage: { cost: { total: 0.25 } } }),
+	};
+	const notices: string[] = [];
+	const context = (model: typeof active) =>
+		createContextStub({
+			cwd: workDirectory,
+			trusted: false,
+			model,
+			branch,
+			contextWindow: 200_000,
+			modelRegistry: registry,
+			notify: (message) => notices.push(message),
+		});
+	const fake = createFakePi();
+	taiknr(fake.pi);
+	const dispatch = async (host: typeof fake, name: string, event: unknown, ctx: ReturnType<typeof context>) => {
+		for (const registration of host.registered.filter(({ event: registered }) => registered === name))
+			await registration.handler(event, ctx);
+	};
+	await dispatch(fake, "session_start", { type: "session_start", reason: "startup" }, context(active));
+	await dispatch(fake, "turn_start", { type: "turn_start", turnIndex: 0, timestamp: 0 }, context(active));
+	await dispatch(
+		fake,
+		"context_with_system",
+		{ type: "context_with_system", messages: [prompt("score", 1)] },
+		context(active),
+	);
+	const spend = fake.emitted.filter(({ data }) => (data as { field?: string }).field === "spendDollars").at(-1)
+		?.data as { value: number };
+	expect(spend.value).toBe(0.25);
+	await dispatch(
+		fake,
+		"model_select",
+		{ type: "model_select", model: listed, previousModel: active, source: "set" },
+		context(listed),
+	);
+	const offset = fake.emitted.length;
+	await dispatch(fake, "session_shutdown", { type: "session_shutdown" }, context(listed));
+	await Promise.resolve();
+	expect(fake.appended).toEqual([]);
+	expect(fake.emitted.slice(offset)).toEqual([]);
+	const fresh = createFakePi();
+	taiknr(fresh.pi);
+	await dispatch(fresh, "session_start", { type: "session_start", reason: "reload" }, context(active));
+	const command = fresh.commands[0]?.options as { handler: (args: string, ctx: unknown) => Promise<void> };
+	await command.handler("session", context(active));
+	expect(notices).toHaveLength(1);
+	expect(notices[0]).toContain("taiknr's own spend: $0.0000");
+});
+
+test("a revoked run tail leaves prior scoring accrual intact and adds no gap response facts", async () => {
+	writeFileSync(
+		join(agentDirectory, CONFIG_FILE_NAME),
+		JSON.stringify({
+			decisionThreshold: 0,
+			defaultDecisionModelProvider: "test-provider",
+			defaultDecisionModel: "test-model",
+			disabledModels: ["p/listed"],
+		}),
+	);
+	const fake = createFakePi();
+	const initial = branchOf().branch;
+	let branch = initial;
+	const active = { provider: "p", id: "active" };
+	const listed = { provider: "p", id: "listed" };
+	const registry = {
+		find: () => undefined,
+		findOfType: () => MODEL,
+		classify: (_model: unknown, request: unknown) =>
+			Promise.resolve({ ...answered(request), usage: { cost: { total: 0.25 } } }),
+	};
+	const context = (model: typeof active) =>
+		createContextStub({
+			cwd: workDirectory,
+			trusted: false,
+			model,
+			branch,
+			contextWindow: 200_000,
+			modelRegistry: registry,
+		});
+	taiknr(fake.pi);
+	const dispatch = async (name: string, event: unknown, ctx: ReturnType<typeof context>) => {
+		const results: unknown[] = [];
+		for (const registration of fake.registered.filter(({ event: registered }) => registered === name))
+			results.push(await registration.handler(event, ctx));
+		return results;
+	};
+	await dispatch("session_start", { type: "session_start", reason: "startup" }, context(active));
+	await dispatch("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 0 }, context(active));
+	await dispatch(
+		"context_with_system",
+		{ type: "context_with_system", messages: [prompt("score", 1)] },
+		context(active),
+	);
+	const spend = fake.emitted.filter(({ data }) => (data as { field?: string }).field === "spendDollars").at(-1)
+		?.data as { value: number };
+	expect(spend.value).toBe(0.25);
+	await dispatch(
+		"model_select",
+		{ type: "model_select", model: listed, previousModel: active, source: "set" },
+		context(listed),
+	);
+	const previous = initial.findLast((entry) => entry.type === "message" && entry.message.role === "assistant");
+	if (previous?.type !== "message" || previous.message.role !== "assistant") throw new Error("missing assistant");
+	branch = [
+		...initial,
+		{
+			...previous,
+			id: "disabled-answer",
+			parentId: previous.id,
+			message: {
+				...previous.message,
+				usage: { ...previous.message.usage, cost: { ...previous.message.usage.cost, total: 0.75 } },
+			},
+		},
+	];
+	await dispatch(
+		"turn_end",
+		{ type: "turn_end", turnIndex: 0, messageEntryId: "disabled-answer", toolResults: [], toolResultEntryIds: [] },
+		context(listed),
+	);
+	await dispatch(
+		"model_select",
+		{ type: "model_select", model: active, previousModel: listed, source: "set" },
+		context(active),
+	);
+	const offset = fake.emitted.length;
+	const drafts = await dispatch("agent_before_settle", { type: "agent_before_settle", entries: [] }, context(active));
+	await dispatch("agent_settled", { type: "agent_settled", aborted: false }, context(active));
+	expect(drafts.every((draft) => draft === undefined)).toBe(true);
+	expect(fake.appended).toEqual([]);
+	expect(fake.emitted.slice(offset)).toEqual([]);
+	await dispatch("turn_start", { type: "turn_start", turnIndex: 1, timestamp: 2 }, context(active));
+	await dispatch("agent_end", { type: "agent_end", messages: [] }, context(active));
+	await dispatch("agent_settled", { type: "agent_settled", aborted: false }, context(active));
+	const rounds = fake.appended.filter(({ customType }) => customType === TAIKNR_ROUND_RECORD_TYPE);
+	expect(rounds).toHaveLength(1);
+	expect(rounds[0].data).toMatchObject({
+		path: { turnOrdinal: 0, recalledTurns: {} },
+		deltas: { spendDollars: 0.25, heldBack: 0, stubSavingDollars: 0, rewriteDollars: 0, recallDollars: 0 },
+	});
+});
+
 test("a never-admitted listed turn cannot settle after activation in the run tail", async () => {
 	writeFileSync(
 		join(agentDirectory, CONFIG_FILE_NAME),
