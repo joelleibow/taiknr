@@ -6,21 +6,22 @@ The reference: what runs today, how stubbing and recall behave, what goes to whi
 
 - Both config files are read and checked at every session start, and resolve to one config for the session.
 - `enabled` turns taiknr off for a whole session, or for one project.
+- `disabledModels` turns taiknr off while the selected model's exact `provider/id` is listed. [Leaving one model out](configuration.md#leaving-one-model-out) has the matching and switching rules.
 - A broken config file is reported, and taiknr then does nothing for that session.
-- Once a run settles, each of its tool results at `minCharsToArchive` characters or more becomes a one-line stub.
+- Once an admitted run settles while taiknr is active, each of its tool results at `minCharsToArchive` characters or more becomes a one-line stub.
 - Every stubbed output is recorded in the session file, so a resumed session, a `/tree` jump and a `/compact` all keep what was archived before them.
-- Each new user message is scored against the archive once. The outputs the classifier picks come back in full at the end of that message, for that turn's requests only. Later tool-loop steps in the turn reuse the answer instead of asking again.
+- While taiknr is active, each new user message is scored against the archive once. The outputs the classifier picks come back in full at the end of that message, for that turn's requests only. Later tool-loop steps in the turn reuse the answer instead of asking again.
 - The question goes out in as many calls as it takes. Candidates are packed into requests of at most 30 KB, up to eight calls run at once, and one `classifierTimeoutMs` deadline covers them all.
-- Opted in, a small model writes a summary of the conversation after each response, and the next message's scoring carries it.
+- While taiknr is active and the summary is opted in, a small model writes a summary of the conversation after each admitted, unrevoked run settles, and the next message's scoring carries it when its key still matches.
 - Recall skips an output another extension has edited, or one the active branch no longer carries. It writes nothing to the session file.
-- Nineteen figures stay current from session start and go to a footer through pi-jefferson. `jeffersonInstruments` stops the sending and touches nothing else. Every figure comes from pi's own numbers.
-- `/taiknr session` reports this session's figures on demand: pi's total, taiknr's own spend, the true total and the taiknr-less total, the tokens held back, the context use, and the sizes measured against the sizes still estimated.
+- While taiknr is active, nineteen figures stay current and go to a footer through pi-jefferson. `jeffersonInstruments` stops the sending and touches nothing else. A listed model freezes the last reported figures after any required deciding-indicator clear. Every figure comes from pi's own numbers.
+- `/taiknr session` reports an active session's figures on demand: pi's total, taiknr's own spend, the true total and the taiknr-less total, the tokens held back, the context use, and the sizes measured against the sizes still estimated. An inactive session gets one status line instead.
 
 Not built yet: the status readout and the `/taiknr on` and `/taiknr off` commands. The [figures](#what-each-figure-means) cover part of what those were for. `$taiknr.recallRunning` says whether a classifier scoring is running. `$taiknr.spendDollars` is what the classifier, and the summarizer when it's on, have cost. [`/taiknr session`](#taiknr-session) has the whole report.
 
 ## Stubbing
 
-A run that settles replaces each of its own tool results at or above the threshold with one line:
+An admitted run that settles while taiknr remains active replaces each of its own tool results at or above the threshold with one line:
 
 ```text
 [archived 9f3c1a2b] bash({"command":"npm test"}) status=ok (4204 chars, 118 lines) preview: RUN v5.1.0 | Test Files 16 passed (16) | Tests 220 passed (220)
@@ -28,7 +29,9 @@ A run that settles replaces each of its own tool results at or above the thresho
 
 The stub names the output and previews it: the tool, its arguments cut to 120 characters, its status, the size of the raw text, and its first three lines cut to 180 characters. A long argument list keeps its start and its end, so a path's file name still shows. That's the first 40 characters, an ellipsis, then the last 79. From then on, that line is all the model sees of the output.
 
-A turn that fails or is interrupted stages its outputs too. They wait, and the next run that settles stubs them. If pi compacts before settlement, a pending output before the compaction's kept boundary commits already marked; if a second compaction or a `/tree` jump places it before an earlier compaction's kept boundary, hydration drops it from the pending list without committing it. What waits lives only in the running extension. A `/reload`, a new session or a session replacement loses it, and the output stays raw.
+When its staging boundary runs while taiknr is active, an admitted turn stages its outputs even if it failed or was interrupted. They wait, and the next admitted run that settles while active stubs them. If pi compacts before settlement, a pending output before the compaction's kept boundary commits already marked; if a second compaction or a `/tree` jump places it before an earlier compaction's kept boundary, hydration drops it from the pending list without committing it. What waits lives only in the running extension. A `/reload`, a new session or a session replacement loses it, and the output stays raw.
+
+A switch to a listed model does not clear those pending outputs or their original text. They can commit at the next admitted settlement after taiknr becomes active again. Outputs produced while taiknr is inactive are never staged, and activation does not archive them retrospectively.
 
 ### What a stub does not do
 
@@ -40,7 +43,9 @@ Each new stubbed output writes its raw text once, in pi's tool-result entry, and
 
 ## Recall
 
-When a new user message arrives, taiknr asks the configured classifier which archived outputs bear on it. Items go out in archive order, packed into requests of at most 30 KB. At most eight calls are in flight, and one deadline covers the whole scoring. The outputs the classifier picks go back in full at the end of the newest user message. They sit inside a `<recalled_context>` block, which marks them as reference data rather than instructions. The block exists for that turn's requests only. The session file is untouched, and the stub stays where it was.
+While taiknr is active, a new user message asks the configured classifier which archived outputs bear on it. Items go out in archive order, packed into requests of at most 30 KB. At most eight calls are in flight, and one deadline covers the whole scoring. The outputs the classifier picks go back in full at the end of the newest user message. They sit inside a `<recalled_context>` block, which marks them as reference data rather than instructions. The block exists for that turn's requests only. The session file is untouched, and the stub stays where it was.
+
+Switching to a listed model revokes unfinished recall work immediately. Taiknr cancels in-flight scoring without cancelling Pi's response, discards late answers and cache hits, and invalidates request and cache-point placement state. A request still waiting for that scoring goes out without its recall block. Messages already returned to Pi are not retracted, but no later payload edit, placement commit or response-fact update crosses the inactive gap. A cancelled attempt leaves no recall decision to reuse after reactivation.
 
 What the block costs depends on the route. Two routes get extra cache points: Anthropic direct (an API key or OAuth), and an Anthropic model through OpenRouter on its `anthropic-messages` api. On those, taiknr puts one cache point on the block just before recall's block. On the first request after a turn that recalled, it puts another on the last block of the message that carried recall's block. Nothing the model reads changes. Only cache markers move. So the next turn reads the recalling turn's prefix from cache instead of writing it again. The block's own price follows where it lands. It's billed as input on a request that gives up pi's own cache point for it, written on the next request, and read after that.
 
@@ -78,7 +83,7 @@ These figures belong to this exact set of settings: the scoring text, the stub, 
 Three destinations, and they are not the same:
 
 - **The classifier provider** (`defaultDecisionModelProvider`, `openrouter` by default) gets the new message's text. For each candidate, it gets that output's stub and the first 600 characters of the output. With the summary enabled, it gets the summary too. It never gets more of an output than those 600 characters, and never an image.
-- **The summarizer provider** (`conversationSummaryProvider`) gets something only when you've enabled the summary. Then it gets the conversation text: your messages and the assistant's, plus one line per tool call naming the tool and its arguments. It doesn't get tool results. See [Conversation summary](configuration.md#conversation-summary).
+- **The summarizer provider** (`conversationSummaryProvider`) gets something only when you've enabled the summary and taiknr is active. Then it gets the conversation text: your messages and the assistant's, plus one line per tool call naming the tool and its arguments. It doesn't get tool results. See [Conversation summary](configuration.md#conversation-summary).
 - **The main model's provider** gets the full raw text of every output recall picks, inside the request that carries the block.
 
 A stub doesn't keep an output off the network. It keeps the output out of the conversation, and recall puts the body back in front of a provider on the one request that needs it.
@@ -107,13 +112,13 @@ No taiknr setting removes this while recall is on. Raising `decisionThreshold` c
 
 ### When the classifier cannot answer
 
-Recall fails open: the request goes out without a block, and stubbing carries on. A missing model, an error answer or a scoring that runs past `classifierTimeoutMs` shows one warning, naming the provider, the model and the field to fix. Later failures in that session are silent. A classifier that hangs adds up to the timeout to each new user message after that. Cancelling the run reports nothing. Print and JSON modes keep working and print nothing, because the warning has nowhere to show there.
+While taiknr remains active, recall fails open: the request goes out without a block, and stubbing carries on. A missing model, an error answer or a scoring that runs past `classifierTimeoutMs` shows one warning, naming the provider, the model and the field to fix. Later failures in that session are silent. A classifier that hangs adds up to the timeout to each new user message after that. Cancelling the run reports nothing. Print and JSON modes keep working and print nothing, because the warning has nowhere to show there.
 
 Splitting a request into calls multiplies that exposure, because each call is tried once and never retried. At a one-percent failure rate per call, a request that needs 75 calls fails about half the time. A request that needs one call almost never does. No call failed across the 10,062 attempts measured, so the risk is arithmetic, not observed. `minCharsToArchive` is the setting that changes how many candidates a request asks about, and so how many calls it needs. Raise it and fewer outputs are archived, but more of them stay whole in context. `decisionThreshold` doesn't change the call count, because the threshold is applied to the answers after every call has returned.
 
 ## What pi's context figure does mid-round
 
-taiknr edits the conversation after every settled run. The moment an edit is newer than the last reply, pi stops trusting the provider's usage. It estimates the whole context at characters ÷ 4 instead, until the next reply lands. So mid-flight, pi's context figure jumps once taiknr has edited the conversation, and settles back when the response arrives. That's pi's rule, not a taiknr setting, and nothing in taiknr changes it.
+taiknr edits the conversation after every admitted, unrevoked settled run. The moment an edit is newer than the last reply, pi stops trusting the provider's usage. It estimates the whole context at characters ÷ 4 instead, until the next reply lands. So mid-flight, pi's context figure jumps once taiknr has edited the conversation, and settles back when the response arrives. That's pi's rule, not a taiknr setting, and nothing in taiknr changes it.
 
 The estimate pi falls back to is low, and how low depends on the model. On Anthropic models it landed 38–41% below the next request's real prompt, across 33 consecutive settlements in one session. On the one deepseek session measured, it's off by a few percent. Three consequences matter beyond the size of the gap:
 
@@ -171,9 +176,9 @@ The window also needs evidence that the route caches. The current response, or a
 
 Pi's per-response `Cache miss` notice and `/session`'s `Cache Re-billed` count all the prefix tokens the provider billed again. `rewriteDollars`' rewrite charge is taiknr's share of that same cost, not spend to add on top of pi's total. The token counts can differ because taiknr adjusts for withheld and unread recall tokens, applies its own liveness and model boundaries, and reprices its share at catalog rates scaled to persisted cost; pi uses its own baseline, noise floor and blended paid rate. [ADR 0017's Context](adr/0017-price-cache-rewrites-with-a-survival-window.md#context) works an example where taiknr charges $0.5988 against pi's roughly $0.599 and lists every difference.
 
-### What a resume or `/tree` restores
+### What a session start, `/tree` or activation restores
 
-A settlement that holds a previous request writes a `taiknr-previous-request` entry holding that response's assistant entry id, ordered recalled ids, recall-block placement and signed held-back count. On a session start or `/tree`, taiknr selects the restored path's last assistant entry that carries usage with no refused count or cost and takes the newest well-formed predecessor entry with exactly that response's id on the same path. The assistant entry supplies the response's other facts. Taiknr never searches the whole file for a match and never scans back to an older response.
+A settlement that holds a previous request writes a `taiknr-previous-request` entry holding that response's assistant entry id, ordered recalled ids, recall-block placement and signed held-back count. On a session start, `/tree` or activation without a matching live continuation, taiknr selects the restored path's last assistant entry that carries usage with no refused count or cost and takes the newest well-formed predecessor entry with exactly that response's id on the same path. The assistant entry supplies the response's other facts. Taiknr never searches the whole file for a match and never scans back to an older response. A continuing activation keeps its live observed predecessor only when that predecessor still names the path's last qualifying response; otherwise it uses the same rebuild.
 
 A rebuilt predecessor makes the first post-restore request eligible for the usual model, compaction and cache-liveness rules and for recall-block pricing. It carries no thinking level, so it earns no hypothetical warmer rescue or avoided-refresh credit. Persisted cache-warm entries still price normally, and a warmer that pi continues across `/reload` without a persisted entry earns no credit. Until taiknr applies another response, `tokensHeldBackTurn` is the rebuilt request's stored count, including a negative count.
 
@@ -201,9 +206,11 @@ Three more cases do not give the net saving one direction:
 
 `$taiknr.recallRunning` reads `deciding` while a scoring runs, with `$taiknr.recallIds` beside it, and `idle` with 0 once it ends. The pair is pushed when a scoring starts and when it ends, so it flashes rather than ticks. It holds for as long as the scoring runs, up to `classifierTimeoutMs`, and no elapsed time is published. A summary never moves it.
 
+With publishing on, switching to a listed model while scoring runs cancels the scoring and sends one final pair: `recallRunning=false`, then `recallIds=0`. Every other figure keeps its last reported value, and the cancelled scoring sends nothing when it settles later, even if a successor is already deciding. A switch with no scoring running sends nothing. Reactivation pushes fresh figures through the existing declaration with the indicator idle.
+
 ## /taiknr session
 
-`/taiknr session` prints this session's figures, worked out at that moment, and writes nothing. It is the only subcommand so far.
+`/taiknr session` prints an active session's figures, worked out at that moment, and writes nothing. An inactive session gets one status line and no report. It is the only subcommand so far.
 
 ```text
 taiknr session
@@ -232,9 +239,9 @@ The report's money runs higher than a live figure for the same session, by the e
 
 What it does in the cases worth knowing:
 
-- taiknr off, or its config rejected: one line naming the file to fix.
+- Config unresolved or rejected, `enabled` false, a listed model, a pending next-turn activation or a failed activation restore: one status line and no report. A rejection names its file; global off names the effective `enabled` setting and `/reload`; a listing names the current model and effective list; a pending activation names the unlisted model and the next turn; a restore failure points to the extension error and `/reload` while idle or a new session.
 - `/taiknr` with no argument, or any argument but `session`: one usage line.
-- A run still streaming: it does not wait, and the figures include the round in progress.
+- A run still streaming while taiknr is active: it does not wait, and the figures include the round in progress. An inactive streaming session gets its status immediately and builds no figures.
 - Print (`-p`) and JSON modes: nothing, because a notification is its only channel.
 
 Tests assert the lines. How a terminal renders a multi-line notification is unverified, and taiknr isn't released yet. So the report is there for Joel's own visibility: a working figure, not a promise.
