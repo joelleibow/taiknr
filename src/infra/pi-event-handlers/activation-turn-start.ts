@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { createSessionActivation } from "../../app/extension/session-activation.js";
+import type { ActivationActions, ModelSelection } from "../../config/session-config.js";
 import type { ArchiveStore, ConversationStateHolder, ConversationSummaryState } from "../../use-cases/ports.js";
 import { restoreConversation } from "../../use-cases/restore-conversation.js";
 import { createPiRecordsAdapter } from "../adapters/pi-records-adapter.js";
@@ -9,7 +9,7 @@ import { createPiSizeEstimatorAdapter } from "../adapters/pi-size-estimator-adap
 export function registerActivationTurnStartHandler(
 	pi: ExtensionAPI,
 	deps: {
-		activation: ReturnType<typeof createSessionActivation>;
+		activation: { openTurn(live: ModelSelection | undefined, actions: ActivationActions): void };
 		store: ArchiveStore;
 		conversation: ConversationStateHolder;
 		summary: ConversationSummaryState;

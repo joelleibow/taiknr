@@ -4,13 +4,12 @@ import {
 	type ExtensionAPI,
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import type { createSessionActivation } from "../../app/extension/session-activation.js";
-import type { SessionConfig } from "../../config/session-config.js";
+import type { ActivationLease, SessionConfig } from "../../config/session-config.js";
 import { formatRecalledContext } from "../../domain/recall.js";
 import { createMetrics } from "../../use-cases/apply-call-accounting.js";
 import type { PayloadCacheState } from "../../use-cases/payload-cache.js";
 import type { ArchiveStore, ConversationStateHolder, ConversationSummaryState } from "../../use-cases/ports.js";
-import type { RecallCache } from "../../use-cases/recall-relevant-context.js";
+import type { RecallCache, RequestLease } from "../../use-cases/recall-relevant-context.js";
 import { commitRecallOutcome, recallRelevantContext } from "../../use-cases/recall-relevant-context.js";
 import { readEligibleArchivedIds } from "../adapters/pi-archive-adapter.js";
 import {
@@ -42,7 +41,10 @@ export function registerContextHandler(
 	pi: ExtensionAPI,
 	deps: {
 		config: SessionConfig;
-		activation: ReturnType<typeof createSessionActivation>;
+		activation: {
+			admitRequest(context: object, owner: ActivationLease): RequestLease;
+			scoringIndicator(owner: Pick<ActivationLease, "isAuthorized">): (running: boolean, ids: number) => void;
+		};
 		captureConversation(): ConversationStateHolder;
 		store: ArchiveStore;
 		recallCache: RecallCache;

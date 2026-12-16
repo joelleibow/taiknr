@@ -5,8 +5,7 @@ import {
 	type ExtensionContext,
 	getAgentDir,
 } from "@earendil-works/pi-coding-agent";
-import type { createSessionActivation } from "../../app/extension/session-activation.js";
-import type { SessionConfig } from "../../config/session-config.js";
+import type { ActivationActions, ModelSelection, SessionConfig } from "../../config/session-config.js";
 import { CONFIG_FILE_NAME, loadTaiknrConfig, TaiknrConfigError } from "../../config/taiknr-config.js";
 import type { ArchiveStore, ConversationStateHolder, ConversationSummaryState } from "../../use-cases/ports.js";
 import { restoreConversation } from "../../use-cases/restore-conversation.js";
@@ -26,7 +25,10 @@ export function registerSessionStartHandler(
 		session: SessionConfig;
 		conversation: ConversationStateHolder;
 		summary: ConversationSummaryState;
-		activation: ReturnType<typeof createSessionActivation>;
+		activation: {
+			freshStart(actions: ActivationActions): void;
+			start(model: ModelSelection | undefined, actions: ActivationActions): void;
+		};
 		initialize(ctx: ExtensionContext): void;
 		revoke(): void;
 		beginSession(): void;

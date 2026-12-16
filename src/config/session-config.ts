@@ -11,6 +11,13 @@ export interface ModelSelection {
 	readonly id: string;
 }
 
+export interface ActivationActions {
+	readLeafId(): string | undefined;
+	restore(kind: "first" | "resume", anchorLeafId: string | undefined): void;
+	initialize(): void;
+	revoke(): void;
+}
+
 export interface ActivationLease {
 	readonly signal: AbortSignal;
 	isAuthorized(): boolean;

@@ -1,13 +1,6 @@
-import type { ActivationLease, ModelSelection, SessionConfig } from "../../config/session-config.js";
+import type { ActivationActions, ActivationLease, ModelSelection, SessionConfig } from "../../config/session-config.js";
 import type { ConversationSummaryState } from "../../use-cases/ports.js";
 import type { RequestLease } from "../../use-cases/recall-relevant-context.js";
-
-export interface ActivationActions {
-	readLeafId(): string | undefined;
-	restore(kind: "first" | "resume", anchorLeafId: string | undefined): void;
-	initialize(): void;
-	revoke(): void;
-}
 
 export function createSessionActivation(
 	session: SessionConfig,
