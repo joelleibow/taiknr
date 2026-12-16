@@ -74,6 +74,15 @@ test("T1: a new state holds no summary", () => {
 	expect(createConversationSummaryState().current()).toBeUndefined();
 });
 
+test("cancelling a prepared write prevents its commit", async () => {
+	const state = createConversationSummaryState();
+	const prepared = await prepareWrite(state, "e2", async () => "Goal: g");
+	state.cancel();
+	expect(prepared.canCommit()).toBe(false);
+	complete(prepared);
+	expect(state.current()).toBeUndefined();
+});
+
 test("a prepared write exposes text only after completion", async () => {
 	const state = createConversationSummaryState();
 	const prepared = await prepareWrite(state, "e2", async () => "Goal: g");

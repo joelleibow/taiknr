@@ -198,6 +198,43 @@ function harness(options: HarnessOptions = {}) {
 	};
 }
 
+test.each([false, true])("a late invalid scoring cost warns only while authorized (revoked=%s)", async (revoked) => {
+	let answer: ((result: unknown) => void) | undefined;
+	let request: unknown;
+	const test_ = harness({
+		config: { disabledModels: ["p/listed"] },
+		classify: (_model, input) => {
+			request = input;
+			return new Promise((resolve) => {
+				answer = resolve;
+			});
+		},
+	});
+	const notices: string[] = [];
+	const pending = test_.fire(test_.context(notices), [prompt("why?")]);
+	if (revoked) {
+		const listed = { provider: "p", id: "listed" };
+		test_.session.select(listed, listed);
+	}
+	answer?.({
+		...answered(request),
+		usage: {
+			input: 0,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 0,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: -1 },
+		},
+	});
+	await pending;
+	if (revoked) expect(notices).toEqual([]);
+	else {
+		expect(notices).toHaveLength(1);
+		expect(notices[0]).toContain("source=scoringEnd");
+	}
+});
+
 test("a rejected classifier after revocation produces no block, cache, request facts or notice", async () => {
 	let reject: ((reason: Error) => void) | undefined;
 	const test_ = harness({
