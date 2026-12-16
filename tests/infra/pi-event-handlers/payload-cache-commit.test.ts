@@ -100,6 +100,46 @@ test("the commit handler registers message_end and nothing else", () => {
 	expect(fake.registered.map(({ event }) => event)).toEqual(["message_end", "before_provider_request"]);
 });
 
+test.each(["active", "listed", "pending", "failed"] as const)(
+	"an idle replay on a %s session follows effective activation without committing placement",
+	(kind) => {
+		const placement = { carrierRead: "answered", block: "cached" as const };
+		const { session, state, fire } = harness({
+			state: { recallBlock: null, carrier: RECORD, nextCarrier: null, applied: null, responsePlacement: placement },
+		});
+		session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, disabledModels: ["p/listed"] } });
+		const listed = { provider: "p", id: "listed" };
+		const active = { provider: "p", id: "active" };
+		if (kind === "listed" || kind === "pending") session.select(listed, listed);
+		session.openTurn();
+		if (kind === "pending") session.select(active, active, listed);
+		session.closeTurn();
+		if (kind === "failed") {
+			session.failActivation({
+				transition: "resume",
+				event: "turn_start",
+				selection: active,
+				cause: new Error("failed"),
+			});
+		}
+		const payload = { ...HANDOFF, system: [text("identity", PI), text("rules", PI)] };
+		const first = fire("before_provider_request", payload) as Block | undefined;
+		const second = fire("before_provider_request", payload) as Block | undefined;
+		if (kind === "active") {
+			expect(first).toEqual(second);
+			const system = first?.system as Block[];
+			expect(system).toEqual([text("identity"), text("rules", PI)]);
+			const messages = first?.messages as Block[];
+			expect((messages[0].content as Block[])[0].cache_control).toEqual(PI);
+		} else {
+			expect(first).toBeUndefined();
+			expect(second).toBeUndefined();
+		}
+		expect(state.carrier).toEqual(RECORD);
+		expect(state.responsePlacement).toEqual(placement);
+	},
+);
+
 test("an uninterrupted unlisted switch keeps the matching carrier", () => {
 	const { session, state, fire } = harness();
 	session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, disabledModels: ["p/listed"] } });
