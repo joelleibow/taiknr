@@ -375,6 +375,72 @@ test("listed model changes and inactive navigation stay silent until current-bra
 	expect(fake.emitted.filter(({ channel }) => channel === "jefferson:registration")).toHaveLength(1);
 });
 
+test("pending activation survives both settlement callbacks and an idle gap", async () => {
+	writeFileSync(join(agentDirectory, CONFIG_FILE_NAME), JSON.stringify({ disabledModels: ["p/listed"] }));
+	const fake = createFakePi();
+	const { branch } = branchOf();
+	const listed = { provider: "p", id: "listed" };
+	const active = { provider: "p", id: "active" };
+	const notices: string[] = [];
+	let reads = 0;
+	const context = (model: typeof listed) => {
+		const ctx = createContextStub({
+			cwd: workDirectory,
+			trusted: false,
+			model,
+			branch,
+			notify: (message) => notices.push(message),
+		});
+		const getBranch = ctx.sessionManager.getBranch.bind(ctx.sessionManager);
+		const getEntries = ctx.sessionManager.getEntries.bind(ctx.sessionManager);
+		Object.assign(ctx.sessionManager, {
+			getBranch: () => {
+				reads++;
+				return getBranch();
+			},
+			getEntries: () => {
+				reads++;
+				return getEntries();
+			},
+		});
+		return ctx;
+	};
+	taiknr(fake.pi);
+	const dispatch = async (name: string, event: unknown, ctx: ReturnType<typeof context>) => {
+		const results: unknown[] = [];
+		for (const registration of fake.registered.filter(({ event: registered }) => registered === name))
+			results.push(await registration.handler(event, ctx));
+		return results;
+	};
+	await dispatch("session_start", { type: "session_start", reason: "startup" }, context(listed));
+	await dispatch("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 0 }, context(listed));
+	await dispatch(
+		"model_select",
+		{ type: "model_select", model: active, previousModel: listed, source: "set" },
+		context(active),
+	);
+	await dispatch(
+		"turn_end",
+		{ type: "turn_end", turnIndex: 0, toolResults: [], toolResultEntryIds: [] },
+		context(active),
+	);
+	const command = fake.commands[0]?.options as { handler: (args: string, ctx: unknown) => Promise<void> };
+	const drafts = await dispatch("agent_before_settle", { type: "agent_before_settle", entries: [] }, context(active));
+	await command.handler("session", context(active));
+	await dispatch("agent_settled", { type: "agent_settled", aborted: false }, context(active));
+	await command.handler("session", context(active));
+	await dispatch("agent_end", { type: "agent_end", messages: [] }, context(active));
+	await dispatch("before_agent_start", { type: "before_agent_start", prompt: "later" }, context(active));
+	await dispatch("session_compact", { type: "session_compact", reason: "manual" }, context(active));
+	await command.handler("session", context(active));
+	expect(drafts.every((result) => result === undefined)).toBe(true);
+	expect(notices).toHaveLength(3);
+	for (const notice of notices) expect(notice).toContain("next turn");
+	expect(fake.appended).toEqual([]);
+	expect(fake.emitted).toEqual([]);
+	expect(reads).toBe(0);
+});
+
 test("an unlisted switch reuses recall and counts the classifier cost once", async () => {
 	writeFileSync(
 		join(agentDirectory, CONFIG_FILE_NAME),
