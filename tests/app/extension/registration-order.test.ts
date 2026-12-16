@@ -375,6 +375,124 @@ test("listed model changes and inactive navigation stay silent until current-bra
 	expect(fake.emitted.filter(({ channel }) => channel === "jefferson:registration")).toHaveLength(1);
 });
 
+test("a never-admitted listed turn cannot settle after activation in the run tail", async () => {
+	writeFileSync(
+		join(agentDirectory, CONFIG_FILE_NAME),
+		JSON.stringify({
+			disabledModels: ["p/listed"],
+			conversationSummaryEnabled: true,
+			conversationSummaryProvider: SUMMARIZER_TEST_PROVIDER,
+			conversationSummaryModel: SUMMARIZER_TEST_MODEL,
+		}),
+	);
+	const fake = createFakePi();
+	const manager = SessionManager.inMemory();
+	manager.appendMessage({ role: "user", content: "work", timestamp: 1 });
+	const tool = {
+		role: "toolResult" as const,
+		toolCallId: "gap",
+		toolName: "bash",
+		content: [{ type: "text" as const, text: "x".repeat(700) }],
+		isError: false,
+		timestamp: 2,
+	};
+	const toolId = manager.appendMessage(tool);
+	manager.appendMessage({
+		role: "assistant",
+		content: [{ type: "text", text: "done" }],
+		api: "openai-completions",
+		provider: "p",
+		model: "listed",
+		usage: {
+			input: 10,
+			output: 1,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 11,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 1 },
+		},
+		stopReason: "stop",
+		timestamp: 3,
+	});
+	const summarizer = createSummarizerFake();
+	const listed = { provider: "p", id: "listed" };
+	const active = { provider: "p", id: "active" };
+	const context = (model: typeof listed) =>
+		createContextStub({
+			cwd: workDirectory,
+			trusted: false,
+			model,
+			branch: manager.getBranch(),
+			modelRegistry: summarizer.modelRegistry,
+		});
+	taiknr(fake.pi);
+	const dispatch = async (name: string, event: unknown, ctx: ReturnType<typeof context>) => {
+		const results: unknown[] = [];
+		for (const registration of fake.registered.filter(({ event: registered }) => registered === name))
+			results.push(await registration.handler(event, ctx));
+		return results;
+	};
+	await dispatch("session_start", { type: "session_start", reason: "startup" }, context(listed));
+	await dispatch("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 0 }, context(listed));
+	await dispatch(
+		"turn_end",
+		{ type: "turn_end", turnIndex: 0, toolResults: [tool], toolResultEntryIds: [toolId] },
+		context(listed),
+	);
+	await dispatch(
+		"model_select",
+		{ type: "model_select", model: active, previousModel: listed, source: "set" },
+		context(active),
+	);
+	const offset = fake.emitted.length;
+	const drafts = await dispatch("agent_before_settle", { type: "agent_before_settle", entries: [] }, context(active));
+	const settled = { type: "agent_settled", aborted: false };
+	await dispatch("agent_settled", settled, context(active));
+	expect(drafts.every((draft) => draft === undefined)).toBe(true);
+	expect(fake.appended).toEqual([]);
+	expect(summarizer.calls).toEqual([]);
+	expect(fake.emitted.slice(offset)).toEqual([]);
+});
+
+test("an aborted admitted turn settles once without a pre-settlement delivery", async () => {
+	writeFileSync(join(agentDirectory, CONFIG_FILE_NAME), "{}");
+	const fake = createFakePi();
+	const { branch: original, assistantId } = branchOf();
+	const branch = original.map((entry) =>
+		entry.type === "message" && entry.message.role === "assistant"
+			? { ...entry, message: { ...entry.message, stopReason: "aborted" as const } }
+			: entry,
+	);
+	const context = () =>
+		createContextStub({
+			cwd: workDirectory,
+			trusted: false,
+			model: { provider: "p", id: "active" },
+			branch,
+			modelRegistry: { find: () => undefined, findOfType: () => undefined },
+		});
+	taiknr(fake.pi);
+	const dispatch = async (name: string, event: unknown) => {
+		const ctx = context();
+		for (const registration of fake.registered.filter(({ event: registered }) => registered === name))
+			await registration.handler(event, ctx);
+	};
+	await dispatch("session_start", { type: "session_start", reason: "startup" });
+	await dispatch("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 0 });
+	await dispatch("turn_end", {
+		type: "turn_end",
+		turnIndex: 0,
+		messageEntryId: assistantId,
+		toolResults: [],
+		toolResultEntryIds: [],
+		outcome: "aborted",
+	});
+	const first = { type: "agent_settled", aborted: true };
+	await dispatch("agent_settled", first);
+	await dispatch("agent_settled", { type: "agent_settled", aborted: true });
+	expect(fake.appended.filter(({ customType }) => customType === TAIKNR_ROUND_RECORD_TYPE)).toHaveLength(1);
+});
+
 test("pending activation survives both settlement callbacks and an idle gap", async () => {
 	writeFileSync(join(agentDirectory, CONFIG_FILE_NAME), JSON.stringify({ disabledModels: ["p/listed"] }));
 	const fake = createFakePi();

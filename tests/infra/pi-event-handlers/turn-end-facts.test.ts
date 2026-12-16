@@ -14,6 +14,7 @@ import { DEFAULT_TAIKNR_CONFIG } from "../../../src/config/taiknr-config.js";
 import type { ArchivedItem } from "../../../src/domain/archived-output.js";
 import { type ConversationState, emptyState } from "../../../src/domain/conversation-state.js";
 import { InMemoryArchiveStore, TAIKNR_SIDE_STORE_TYPE } from "../../../src/infra/adapters/pi-archive-adapter.js";
+import { readPiTotal } from "../../../src/infra/adapters/pi-session-totals-adapter.js";
 import { registerTurnEndFactsHandler } from "../../../src/infra/pi-event-handlers/turn-end-facts.js";
 import type { AppliedPlacement, PayloadCacheState } from "../../../src/use-cases/payload-cache.js";
 import { createContextStub, createFakePi } from "../../support/fake-pi.js";
@@ -217,6 +218,44 @@ test.each([
 	expect(read).not.toHaveBeenCalled();
 	expect(test_.notified).toEqual([]);
 });
+
+test.each([
+	["never admitted", "usage", piUsage({ input: 100, output: 10, cacheRead: 0, cacheWrite: 0 }, 0.75), "stop"],
+	["never admitted", "zero", piUsage({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, 0.75), "stop"],
+	["never admitted", "aborted", piUsage({ input: 100, output: 10, cacheRead: 0, cacheWrite: 0 }, 0.75), "aborted"],
+	["never admitted", "error", piUsage({ input: 100, output: 10, cacheRead: 0, cacheWrite: 0 }, 0.75), "error"],
+	["revoked", "usage", piUsage({ input: 100, output: 10, cacheRead: 0, cacheWrite: 0 }, 0.75), "stop"],
+	["revoked", "zero", piUsage({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, 0.75), "stop"],
+	["revoked", "aborted", piUsage({ input: 100, output: 10, cacheRead: 0, cacheWrite: 0 }, 0.75), "aborted"],
+	["revoked", "error", piUsage({ input: 100, output: 10, cacheRead: 0, cacheWrite: 0 }, 0.75), "error"],
+] as const)(
+	"a %s %s response changes no taiknr facts while Pi counts its cost",
+	(provenance, _label, usage, stopReason) => {
+		const seeded = {
+			...emptyState(),
+			turnOrdinal: 4,
+			recalledTurns: { kept: 2 },
+			round: { ...emptyState().round, heldBack: 100, spendDollars: 0.5, rewriteDollars: 0.1 },
+		};
+		const placement = { carrierRead: "prior", block: "cached" as const };
+		const test_ = harness({ branch: [assistantEntry("r1", usage, { stopReason })], state: seeded, placement });
+		test_.session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, disabledModels: ["p/listed"] } });
+		const listed = { provider: "p", id: "listed" };
+		if (provenance === "revoked") test_.session.openTurn();
+		test_.session.select(listed, listed);
+		if (provenance === "never admitted") test_.session.openTurn();
+		const before = test_.conversation.current();
+		const payloadBefore = structuredClone(test_.payloadCache);
+		const branch = vi.spyOn(test_.ctx.sessionManager, "getBranch");
+		test_.fire("r1");
+		expect(test_.conversation.current()).toBe(before);
+		expect(test_.conversation.current().previousRequest).toBeUndefined();
+		expect(test_.payloadCache).toEqual(payloadBefore);
+		expect(branch).not.toHaveBeenCalled();
+		expect(test_.notified).toEqual([]);
+		expect(readPiTotal(test_.ctx).costDollars).toBe(0.75);
+	},
+);
 
 // pi reads the retention from the shell when the lifetime is asked without options, so a developer's
 // own PI_CACHE_RETENTION would move what the gate's priced terms read.
