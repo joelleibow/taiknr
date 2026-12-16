@@ -20,6 +20,7 @@ import { taskText } from "../../../src/infra/adapters/jev-scoring-request.js";
 import { InMemoryArchiveStore, TAIKNR_SIDE_STORE_TYPE } from "../../../src/infra/adapters/pi-archive-adapter.js";
 import { registerContextHandler } from "../../../src/infra/pi-event-handlers/context.js";
 import { registerConversationSummarySettledHandler } from "../../../src/infra/pi-event-handlers/conversation-summary-settled.js";
+import { registerPayloadCacheCommitHandler } from "../../../src/infra/pi-event-handlers/payload-cache-commit.js";
 import type { PayloadCacheState } from "../../../src/use-cases/payload-cache.js";
 import { indicatorPush } from "../../../src/use-cases/publish-figures.js";
 import type { RecallCache } from "../../../src/use-cases/recall-relevant-context.js";
@@ -566,6 +567,90 @@ test("cell (a) carries the block this request built, and is cleared at every con
 
 	await fire(context(), [prompt("again", 2)]);
 	expect(payloadCache.recallBlock).toBe(block);
+});
+
+test.each([
+	["ordinary", [prompt("why?")], 200_000],
+	["no prompt", [CUSTOM], 200_000],
+	["zero budget", [prompt("why?")], 1],
+] as const)(
+	"a new %s request clears pending placement but retains the committed carrier",
+	async (_case, messages, window) => {
+		const { fake, session, payloadCache, fire, context, item } = harness();
+		const carrier = { index: 0, fingerprint: "committed", block: "previous" };
+		const pending = { index: 1, fingerprint: "pending", block: "old" };
+		const placement = { carrierRead: "old", block: "cached" as const };
+		Object.assign(payloadCache, {
+			recallBlock: "old",
+			carrier,
+			nextCarrier: pending,
+			applied: placement,
+			responsePlacement: placement,
+		});
+		registerPayloadCacheCommitHandler(createGatedPi(fake.pi, session), payloadCache);
+
+		await fire(context([], window), [...messages]);
+		expect(payloadCache).toEqual({
+			recallBlock: _case === "ordinary" ? formatRecalledContext([item]) : null,
+			carrier,
+			nextCarrier: null,
+			applied: null,
+			responsePlacement: null,
+		});
+
+		const commit = fake.registered.find(({ event }) => event === "message_end");
+		if (commit === undefined) throw new Error("missing message_end handler");
+		commit.handler(
+			{
+				type: "message_end",
+				message: {
+					role: "assistant",
+					content: [],
+					stopReason: "aborted",
+					usage: {
+						input: 0,
+						output: 0,
+						cacheRead: 0,
+						cacheWrite: 0,
+						totalTokens: 0,
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+					},
+				},
+			},
+			context(),
+		);
+		expect(payloadCache.responsePlacement).toBeNull();
+		expect(payloadCache.carrier).toEqual(carrier);
+	},
+);
+
+test("an assistant without a payload callback cannot copy the prior request's placement", async () => {
+	const { fake, session, payloadCache, fire, context } = harness();
+	payloadCache.applied = { carrierRead: "old", block: "cached" };
+	registerPayloadCacheCommitHandler(createGatedPi(fake.pi, session), payloadCache);
+	await fire(context(), [CUSTOM]);
+	const commit = fake.registered.find(({ event }) => event === "message_end");
+	if (commit === undefined) throw new Error("missing message_end handler");
+	commit.handler(
+		{
+			type: "message_end",
+			message: {
+				role: "assistant",
+				content: [],
+				stopReason: "aborted",
+				usage: {
+					input: 0,
+					output: 0,
+					cacheRead: 0,
+					cacheWrite: 0,
+					totalTokens: 0,
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+				},
+			},
+		},
+		context(),
+	);
+	expect(payloadCache.responsePlacement).toBeNull();
 });
 
 test("a request recall answers nothing for leaves cell (a) empty", async () => {

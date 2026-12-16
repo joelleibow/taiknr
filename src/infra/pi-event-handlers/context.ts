@@ -61,9 +61,10 @@ export function registerContextHandler(
 		if (owner === undefined) return;
 		const lease = deps.activation.admitRequest(ctx, owner);
 		const conversation = deps.captureConversation();
-		// Cell (a) is this request's block and never an earlier request's, so it clears before every
-		// return below (D4).
 		deps.payloadCache.recallBlock = null;
+		deps.payloadCache.nextCarrier = null;
+		deps.payloadCache.applied = null;
+		deps.payloadCache.responsePlacement = null;
 		// The cell carries this event's ctx, so a notice reaches the request that failed.
 		current = ctx;
 
