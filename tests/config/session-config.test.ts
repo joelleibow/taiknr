@@ -89,6 +89,20 @@ test.each([
 	expect(session.isActive()).toBe(active);
 });
 
+test("selection assessment identifies an observed active listing without changing admission", () => {
+	const session = createSessionConfig();
+	session.assign({ status: "ready", config: { ...config, disabledModels: ["p/listed"] } });
+	const listed = { provider: "p", id: "listed" };
+	const active = { provider: "p", id: "active" };
+	session.select(active, active);
+
+	expect(session.assessSelection(listed, active)).toBe("stale");
+	expect(session.assessSelection(active, active)).toBe("other");
+	expect(session.assessSelection(listed, listed)).toBe("capture-anchor");
+	expect(session.isActive()).toBe(true);
+	expect(session.selection).toEqual(active);
+});
+
 test("a stale listed selection cannot replace the live unlisted selection", () => {
 	const session = createSessionConfig();
 	session.assign({ status: "ready", config: { ...config, disabledModels: ["p/listed"] } });
@@ -259,7 +273,7 @@ test("a restore failure remains latched across selections and manual enable unti
 	session.select(listed, listed);
 	session.setEnabled(true);
 
-	expect(session.decision).toEqual({ status: "restore-failed", failure, selection: listed });
+	expect(session.decision).toEqual({ status: "restore-failed", failure, selection: listed, listed: true });
 	expect(session.isActive()).toBe(false);
 	session.freshStart();
 	session.assign(ready);
@@ -297,7 +311,7 @@ test("global off takes precedence over a latched failure without clearing it", (
 	session.setEnabled(false);
 	expect(session.decision).toEqual({ status: "global-off" });
 	session.setEnabled(true);
-	expect(session.decision).toEqual({ status: "restore-failed", failure, selection: undefined });
+	expect(session.decision).toEqual({ status: "restore-failed", failure, selection: undefined, listed: false });
 });
 
 test("manual enabling cannot clear a pending turn", () => {

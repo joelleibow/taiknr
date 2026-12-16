@@ -1,9 +1,12 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ExtensionCommandContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { expect, test } from "vitest";
 import { createConversationStateHolder } from "../../../src/app/extension/conversation-state-holder.js";
 import { registerSessionCommand } from "../../../src/app/extension/session-command.js";
 import { createSessionConfig } from "../../../src/config/session-config.js";
-import { DEFAULT_TAIKNR_CONFIG, TaiknrConfigError } from "../../../src/config/taiknr-config.js";
+import { DEFAULT_TAIKNR_CONFIG, loadTaiknrConfig, TaiknrConfigError } from "../../../src/config/taiknr-config.js";
 import type { ArchivedItem } from "../../../src/domain/archived-output.js";
 import { InMemoryArchiveStore } from "../../../src/infra/adapters/pi-archive-adapter.js";
 import { createContextStub, createFakePi } from "../../support/fake-pi.js";
@@ -124,7 +127,7 @@ function harness(
 		if (handler === undefined) throw new Error("the command was not registered");
 		await handler(args, ctx);
 	};
-	return { fake, session, conversation, store, notified, run };
+	return { fake, session, conversation, store, notified, ctx, run };
 }
 
 test("the command is registered once, under the name taiknr", () => {
@@ -178,6 +181,244 @@ test.each([
 	expect(notified).toHaveLength(1);
 	expect(notified[0]?.type).toBe("warning");
 	expect(notified[0]?.message).toContain(named);
+});
+
+test.each(["off", "rejected", "unresolved"] as const)("a %s status does not read report data", async (kind) => {
+	const { notified, ctx, run } = harness({ kind });
+	let reads = 0;
+	Object.assign(ctx.sessionManager, {
+		getBranch: () => {
+			reads++;
+			return [];
+		},
+	});
+	await run("session");
+
+	expect(notified).toHaveLength(1);
+	expect(notified[0].type).toBe("warning");
+	expect(reads).toBe(0);
+});
+
+test("global off reports the effective setting and idle reload guidance", async () => {
+	const { notified, run } = harness({ kind: "off" });
+	await run("session");
+
+	expect(notified).toEqual([
+		{
+			type: "warning",
+			message:
+				"taiknr is not active: enabled is false. Check the effective enabled setting in pi-taiknr.json and run /reload when idle.",
+		},
+	]);
+});
+
+test("a manual off flip reports the same line as resolved global off", async () => {
+	const resolved = harness({ kind: "off" });
+	const manual = harness();
+	manual.session.setEnabled(false);
+	await resolved.run("session");
+	await manual.run("session");
+
+	expect(manual.notified).toEqual(resolved.notified);
+});
+
+test("a listed model produces one actionable status without report reads", async () => {
+	const { session, notified, ctx, run } = harness();
+	session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, disabledModels: ["p/model"] } });
+	const listed = { provider: "p", id: "model" };
+	session.select(listed, listed);
+	let reads = 0;
+	Object.assign(ctx.sessionManager, {
+		getBranch: () => {
+			reads++;
+			return [];
+		},
+	});
+	await run("session");
+
+	expect(notified).toHaveLength(1);
+	expect(notified[0].type).toBe("warning");
+	expect(notified[0].message).toContain("p/model");
+	expect(notified[0].message).toContain("effective list");
+	expect(notified[0].message).toMatch(/switch/i);
+	expect(notified[0].message).toContain("/reload");
+	expect(notified[0].message).not.toContain("enabled is false");
+	expect(reads).toBe(0);
+});
+
+test("a listed-to-listed selection reports the newly selected identity", async () => {
+	const { session, notified, run } = harness();
+	session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, disabledModels: ["p/one", "p/two"] } });
+	const one = { provider: "p", id: "one" };
+	const two = { provider: "p", id: "two" };
+	session.select(one, one);
+	session.select(two, two, one);
+	await run("session");
+
+	expect(notified).toHaveLength(1);
+	expect(notified[0].message).toContain("p/two");
+	expect(notified[0].message).not.toContain("p/one");
+});
+
+test("a trusted project replacement is described as the effective list", async () => {
+	const directory = mkdtempSync(join(tmpdir(), "taiknr-command-config-"));
+	try {
+		const agentConfigPath = join(directory, "agent.json");
+		const projectConfigPath = join(directory, "project.json");
+		writeFileSync(agentConfigPath, '{"disabledModels":["p/agent"]}');
+		writeFileSync(projectConfigPath, '{"disabledModels":["p/project"]}');
+		const { session, notified, run } = harness();
+		session.assign({ status: "ready", config: loadTaiknrConfig({ agentConfigPath, projectConfigPath }) });
+		const project = { provider: "p", id: "project" };
+		session.select(project, project);
+		await run("session");
+
+		expect(notified).toHaveLength(1);
+		expect(notified[0].message).toContain("p/project");
+		expect(notified[0].message).toContain("effective list");
+		expect(notified[0].message).not.toContain("agent.json");
+		expect(notified[0].message).not.toContain("project.json");
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+});
+
+test("a pending selection reports the current unlisted model while streaming", async () => {
+	const { session, notified, ctx, run } = harness();
+	session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, disabledModels: ["p/listed"] } });
+	const listed = { provider: "p", id: "listed" };
+	const next = { provider: "p", id: "next" };
+	session.select(listed, listed);
+	session.openTurn();
+	session.select(next, next, listed);
+	let reads = 0;
+	Object.assign(ctx.sessionManager, {
+		getBranch: () => {
+			reads++;
+			return [];
+		},
+	});
+	await run("session");
+
+	expect(notified).toHaveLength(1);
+	expect(notified[0].message).toContain("next turn");
+	expect(notified[0].message).toContain("p/next");
+	expect(notified[0].message).not.toContain("disabledModels");
+	expect(reads).toBe(0);
+});
+
+test("the status follows unlisted pending changes and is replaced by relisting", async () => {
+	const { session, notified, run } = harness();
+	session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, disabledModels: ["p/listed", "p/other"] } });
+	const listed = { provider: "p", id: "listed" };
+	const one = { provider: "p", id: "one" };
+	const two = { provider: "p", id: "two" };
+	const other = { provider: "p", id: "other" };
+	session.select(listed, listed);
+	session.openTurn();
+	session.select(one, one, listed);
+	session.select(two, two, one);
+	await run("session");
+	expect(notified[0].message).toContain("p/two");
+	expect(notified[0].message).toContain("next turn");
+	session.select(other, other, two);
+	await run("session");
+	expect(notified[1].message).toContain("p/other");
+	expect(notified[1].message).toContain("disabledModels");
+	expect(notified[1].message).not.toContain("next turn");
+});
+
+test("pending status remains readable when the selected model is unavailable", async () => {
+	const { session, notified, run } = harness();
+	session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, disabledModels: ["p/listed"] } });
+	const listed = { provider: "p", id: "listed" };
+	session.select(listed, listed);
+	session.openTurn();
+	session.select(undefined, undefined, listed);
+	await run("session");
+
+	expect(notified).toHaveLength(1);
+	expect(notified[0].message).toContain("the selected model");
+	expect(notified[0].message).toContain("next turn");
+});
+
+test("a failed restore remains actionable and also names a currently listed model", async () => {
+	const { session, notified, ctx, run } = harness();
+	session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, disabledModels: ["p/listed"] } });
+	const active = { provider: "p", id: "active" };
+	const listed = { provider: "p", id: "listed" };
+	session.select(active, active);
+	session.failActivation({
+		transition: "resume",
+		event: "model_select",
+		selection: active,
+		cause: new Error("failed"),
+	});
+	session.select(listed, listed, active);
+	let reads = 0;
+	Object.assign(ctx.sessionManager, {
+		getBranch: () => {
+			reads++;
+			return [];
+		},
+	});
+	await run("session");
+
+	expect(notified).toHaveLength(1);
+	expect(notified[0].message).toContain("restore failed");
+	expect(notified[0].message).toContain("extension error");
+	expect(notified[0].message).toContain("p/listed");
+	expect(notified[0].message).toContain("disabledModels");
+	expect(notified[0].message).toContain("/reload");
+	expect(notified[0].message).toContain("new session");
+	expect(reads).toBe(0);
+	expect(session.decision.status).toBe("restore-failed");
+});
+
+test("a later unlisted selection keeps the restore failure actionable without branch reads", async () => {
+	const { session, notified, ctx, run } = harness();
+	session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, disabledModels: ["p/listed"] } });
+	const listed = { provider: "p", id: "listed" };
+	const active = { provider: "p", id: "active" };
+	session.failActivation({ transition: "resume", event: "turn_start", selection: listed, cause: new Error("failed") });
+	session.select(active, active, listed);
+	let reads = 0;
+	Object.assign(ctx.sessionManager, {
+		getBranch: () => {
+			reads++;
+			return [];
+		},
+	});
+	await run("session");
+	await run("session");
+
+	expect(notified).toHaveLength(2);
+	for (const notice of notified) {
+		expect(notice.message).toContain("restore failed");
+		expect(notice.message).toContain("/reload");
+		expect(notice.message).not.toContain("disabledModels");
+	}
+	expect(session.decision.status).toBe("restore-failed");
+	expect(reads).toBe(0);
+});
+
+test("a command during an uncommitted activation reports progress without reading the branch", async () => {
+	const { session, notified, ctx, run } = harness();
+	session.freshStart();
+	session.assign({ status: "ready", config: DEFAULT_TAIKNR_CONFIG });
+	let reads = 0;
+	Object.assign(ctx.sessionManager, {
+		getBranch: () => {
+			reads++;
+			return [];
+		},
+	});
+	await run("session");
+
+	expect(notified).toEqual([
+		{ type: "warning", message: "taiknr is not active: conversation activation is in progress." },
+	]);
+	expect(reads).toBe(0);
 });
 
 test("a round still streaming is read from the accrual, so its held back figure is in the report", async () => {

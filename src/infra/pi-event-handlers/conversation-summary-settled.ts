@@ -24,7 +24,8 @@ export function registerConversationSummarySettledHandler(
 	const invalidFact = createOncePerSessionNotifier(() => current);
 	const writeFailed = createOncePerSessionNotifier(() => current);
 
-	pi.on("agent_settled", (_event, ctx) => {
+	pi.on("agent_settled", (event, ctx) => {
+		deps.config.claimSettled(event);
 		current = ctx;
 		const state = deps.config.state;
 		if (state.status !== "ready" || !state.config.conversationSummaryEnabled) return;

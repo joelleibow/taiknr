@@ -11,6 +11,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { createConversationStateHolder } from "../../../src/app/extension/conversation-state-holder.js";
 import { createConversationSummaryState } from "../../../src/app/extension/conversation-summary-state.js";
 import { createGatedPi } from "../../../src/app/extension/handler-gate.js";
+import { createSessionActivation } from "../../../src/app/extension/session-activation.js";
 import {
 	createSessionConfig,
 	type SessionConfig,
@@ -23,6 +24,8 @@ import {
 	TaiknrConfigError,
 } from "../../../src/config/taiknr-config.js";
 import type { ArchivedItem, ArchivedToolOutput } from "../../../src/domain/archived-output.js";
+import { TAIKNR_ROUND_RECORD_TYPE } from "../../../src/domain/conversation-record.js";
+import { emptyState } from "../../../src/domain/conversation-state.js";
 import {
 	InMemoryArchiveStore,
 	readEligibleArchivedIds,
@@ -79,8 +82,17 @@ function register(session: SessionConfig, store = new InMemoryArchiveStore()) {
 	const fake = createFakePi();
 	const conversation = createConversationStateHolder();
 	const summary = createConversationSummaryState();
-	registerSessionStartHandler(fake.pi, store, session, conversation, summary);
-	return { fake, conversation, summary };
+	const activation = createSessionActivation(session, () => {});
+	registerSessionStartHandler(fake.pi, {
+		store,
+		session,
+		conversation,
+		summary,
+		activation,
+		initialize: () => {},
+		revoke: () => {},
+	});
+	return { fake, conversation, summary, activation };
 }
 
 /** An archived item carrying just the id this file asserts on, and complete metrics. */
@@ -142,6 +154,19 @@ function rejectedError(state: SessionConfigState): TaiknrConfigError {
 function spyOnConsole() {
 	return [vi.spyOn(console, "log"), vi.spyOn(console, "info"), vi.spyOn(console, "warn"), vi.spyOn(console, "error")];
 }
+
+test("a listed startup retains the existing store and leaves admission closed", () => {
+	agentConfigFile('{"disabledModels":["p/listed"]}');
+	const session = createSessionConfig();
+	const store = new InMemoryArchiveStore();
+	store.addBatch([item("old")]);
+	const { fake } = register(session, store);
+	startSession(fake, createContextStub({ cwd: workDirectory, trusted: false, model: { provider: "p", id: "listed" } }));
+
+	expect(session.isActive()).toBe(false);
+	expect(session.decision).toEqual({ status: "model-listed", selection: { provider: "p", id: "listed" } });
+	expect(store.getAll().map(({ id }) => id)).toEqual(["old"]);
+});
 
 test("an agent file under the agent directory reaches the holder", () => {
 	agentConfigFile('{"decisionThreshold":0.9}');
@@ -363,6 +388,96 @@ test("a path with two compactions leaves the pruned item out of the store", () =
 	expect(store.getAll().map(({ id }) => id)).not.toContain(prunedId);
 });
 
+test("a successful fresh start clears a previous session summary when the new branch has no match", () => {
+	const session = createSessionConfig();
+	const { fake, summary } = register(session);
+	summary.restore("old", "old summary");
+	startSession(fake, createContextStub({ cwd: workDirectory, trusted: false, branch: [] }));
+
+	expect(summary.current()).toBeUndefined();
+});
+
+test("a fresh start after a failed resume folds the new file and clears the old live work", () => {
+	agentConfigFile('{"disabledModels":["p/listed"]}');
+	const session = createSessionConfig();
+	const { fake, conversation, activation } = register(session);
+	const active = { provider: "p", id: "active" };
+	const listed = { provider: "p", id: "listed" };
+	startSession(fake, createContextStub({ cwd: workDirectory, trusted: false, model: active }));
+	conversation.update((state) => ({ ...state, round: { ...state.round, heldBack: 25 }, pendingItems: [item("old")] }));
+	const actions = {
+		readLeafId: () => undefined,
+		restore: () => {
+			throw new Error("resume branch failed");
+		},
+		initialize: () => {},
+		revoke: () => {},
+	};
+	activation.select(listed, listed, active, actions);
+	expect(() => activation.select(active, active, listed, actions)).toThrow("model_select");
+	expect(session.decision.status).toBe("restore-failed");
+
+	const manager = SessionManager.inMemory();
+	manager.appendCustomEntry(TAIKNR_ROUND_RECORD_TYPE, {
+		deltas: { ...emptyState().round, heldBack: 100 },
+		path: { turnOrdinal: 4, recalledTurns: {} },
+	});
+	startSession(
+		fake,
+		createContextStub({ cwd: workDirectory, trusted: false, model: active, branch: manager.getBranch() }),
+	);
+
+	expect(session.isActive()).toBe(true);
+	expect(conversation.current().fileTotals.heldBack).toBe(100);
+	expect(conversation.current().turnOrdinal).toBe(4);
+	expect(conversation.current().round).toEqual(emptyState().round);
+	expect(conversation.current().pendingItems).toEqual([]);
+});
+
+test("a failed startup branch read latches one contextual error until a fresh start", () => {
+	const session = createSessionConfig();
+	const store = new InMemoryArchiveStore();
+	store.addBatch([item("stale")]);
+	const { fake, conversation } = register(session, store);
+	const before = conversation.current();
+	const notifications: string[] = [];
+	const logs = spyOnConsole();
+	const context = createContextStub({
+		cwd: workDirectory,
+		trusted: false,
+		branch: [],
+		model: { provider: "p", id: "model" },
+		notify: (message) => notifications.push(message),
+	});
+	expect(context.model?.id).toBe("model");
+	const cause = new Error("branch read failed");
+	const read = vi.spyOn(context.sessionManager, "getBranch").mockImplementation(() => {
+		throw cause;
+	});
+	let error: unknown;
+	try {
+		startSession(fake, context);
+	} catch (caught) {
+		error = caught;
+	}
+
+	expect(error).toBeInstanceOf(Error);
+	expect((error as Error).message).toContain("session_start");
+	expect((error as Error).message).toContain("p/model");
+	expect((error as Error).cause).toBe(cause);
+	expect(session.state.status).toBe("ready");
+	expect(session.decision.status).toBe("restore-failed");
+	expect(session.isActive()).toBe(false);
+	expect(conversation.current()).toBe(before);
+	expect(store.getAll().map(({ id }) => id)).toEqual(["stale"]);
+	expect(notifications).toEqual([]);
+	for (const log of logs) expect(log).not.toHaveBeenCalled();
+	read.mockRestore();
+	startSession(fake, context);
+	expect(session.isActive()).toBe(true);
+	expect(store.getAll()).toEqual([]);
+});
+
 test("a restore whose read throws reaches the caller with the store and the state unchanged", () => {
 	const session = createSessionConfig();
 	const store = new InMemoryArchiveStore();
@@ -556,7 +671,15 @@ test("a pending item the live compaction marked carries the same mark when the s
 
 	// (3) A fresh start over that branch restores the same mark, and the item stays recallable.
 	const resumed = createFakePi();
-	registerSessionStartHandler(resumed.pi, store, session, conversation, createConversationSummaryState());
+	registerSessionStartHandler(resumed.pi, {
+		store,
+		session,
+		conversation,
+		summary: createConversationSummaryState(),
+		activation: createSessionActivation(session, () => {}),
+		initialize: () => {},
+		revoke: () => {},
+	});
 	resumed.registered[0].handler(
 		{ type: "session_start", reason: "startup" },
 		createContextStub({ cwd: "/tmp", trusted: false, branch: manager.getBranch() }),

@@ -16,6 +16,7 @@ import type { Usage } from "../../src/domain/usage.js";
 import { InMemoryArchiveStore } from "../../src/infra/adapters/pi-archive-adapter.js";
 import type { ConversationSummaryState, RecordStore, SessionReader, SizeEstimator } from "../../src/use-cases/ports.js";
 import { restoreConversation } from "../../src/use-cases/restore-conversation.js";
+import { settleRoundRecord } from "../../src/use-cases/settle-round-record.js";
 
 const ESTIMATOR: SizeEstimator = { estimate: (text) => text.length };
 
@@ -140,7 +141,11 @@ function summaryOf(seeded?: { key: string; text: string }) {
 		current: () => current,
 		write: async () => "stored",
 		cancel: () => {},
-		restore: (key, text) => {
+		restore: (key?: string, text?: string) => {
+			if (key === undefined || text === undefined) {
+				current = undefined;
+				return;
+			}
 			restored.push({ key, text });
 			current = { key, text };
 		},
@@ -187,6 +192,315 @@ test("a start restores the path's latest record, the file's totals and the branc
 	expect(state.fileTotals.heldBack).toBe(300);
 	expect(state.openingKey).toBe("prompt-1");
 	expect(store.getAll().map((item) => item.id)).toEqual(["a1"]);
+});
+
+test("a first activation folds file totals without carrying prior session work", () => {
+	const conversation = holderOf({
+		...emptyState(),
+		turnOrdinal: 9,
+		round: deltasOf({ heldBack: 25 }),
+		pendingItems: [pendingItem("old")],
+	});
+	const { summary } = summaryOf();
+	const persisted = recordOf({ heldBack: 100 }, { turnOrdinal: 4, recalledTurns: {} });
+	restoreConversation(
+		{ kind: "start", summary },
+		{
+			conversation,
+			store: new InMemoryArchiveStore(),
+			records: recordsOf({ fileRecords: [persisted], pathRecords: [{ entryId: "r1", data: persisted }] }),
+			sessionReader: readerOf({ path: [user("u1"), assistant("r1")] }),
+			estimator: ESTIMATOR,
+		},
+	);
+
+	expect(conversation.current().fileTotals.heldBack).toBe(100);
+	expect(conversation.current().turnOrdinal).toBe(4);
+	expect(conversation.current().round).toEqual(emptyState().round);
+	expect(conversation.current().pendingItems).toEqual([]);
+});
+
+test("an activation continuing from its anchor retains live work rather than the last path record", () => {
+	const conversation = holderOf({
+		...emptyState(),
+		turnOrdinal: 9,
+		recalledTurns: { a1: 5 },
+		round: deltasOf({ heldBack: 25 }),
+	});
+	const { summary } = summaryOf();
+	const persisted = recordOf({ heldBack: 100 }, { turnOrdinal: 4, recalledTurns: { a1: 1 } });
+
+	restoreConversation(
+		{ kind: "resume", anchorLeafId: "u1", summary },
+		{
+			conversation,
+			store: new InMemoryArchiveStore(),
+			records: recordsOf({ pathRecords: [{ entryId: "r1", data: persisted }] }),
+			sessionReader: readerOf({ path: [user("u1"), assistant("r1")], batches: [[archived("a1")]] }),
+			estimator: ESTIMATOR,
+		},
+	);
+
+	expect(conversation.current().turnOrdinal).toBe(9);
+	expect(conversation.current().recalledTurns).toEqual({ a1: 5 });
+	expect(conversation.current().round.heldBack).toBe(25);
+});
+
+test.each([undefined, "missing"])("an absent or off-path anchor %s restores the target snapshot", (anchorLeafId) => {
+	const conversation = holderOf({ ...emptyState(), turnOrdinal: 9, recalledTurns: { a1: 5 } });
+	const { summary } = summaryOf();
+	const persisted = recordOf({}, { turnOrdinal: 4, recalledTurns: { a1: 1 } });
+	restoreConversation(
+		{ kind: "resume", anchorLeafId, summary },
+		{
+			conversation,
+			store: new InMemoryArchiveStore(),
+			records: recordsOf({ pathRecords: [{ entryId: "r1", data: persisted }] }),
+			sessionReader: readerOf({ path: [user("u1"), assistant("r1")], batches: [[archived("a1")]] }),
+			estimator: ESTIMATOR,
+		},
+	);
+
+	expect(conversation.current().turnOrdinal).toBe(4);
+	expect(conversation.current().recalledTurns).toEqual({ a1: 1 });
+});
+
+test("a continuing activation retains the live predecessor when it is the last usage-bearing response", () => {
+	const prior: PreviousRequest = {
+		entryId: "r1",
+		provider: "anthropic",
+		model: "claude-opus-5-5",
+		timestampMs: 1000,
+		usage: usageOf({ input: 10 }),
+		valid: true,
+		heldBack: 5,
+		blockState: null,
+		recalledIds: [],
+		origin: "observed",
+		thinkingLevel: "off",
+		sigma: undefined,
+	};
+	const conversation = holderOf({ ...emptyState(), previousRequest: prior });
+	const { summary } = summaryOf();
+	restoreConversation(
+		{ kind: "resume", anchorLeafId: "u1", summary },
+		{
+			conversation,
+			store: new InMemoryArchiveStore(),
+			records: recordsOf({}),
+			sessionReader: readerOf({ path: [user("u1"), assistant("r1", usageOf({ input: 10 }))] }),
+			estimator: ESTIMATOR,
+		},
+	);
+
+	expect(conversation.current().previousRequest).toEqual(prior);
+});
+
+test("a disabled usage-bearing successor replaces the live predecessor by exact path record", () => {
+	const prior: PreviousRequest = {
+		entryId: "r1",
+		provider: "anthropic",
+		model: "claude-opus-5-5",
+		timestampMs: 1000,
+		usage: usageOf({ input: 10 }),
+		valid: true,
+		heldBack: 5,
+		blockState: null,
+		recalledIds: [],
+		origin: "observed",
+		thinkingLevel: "off",
+		sigma: undefined,
+	};
+	const conversation = holderOf({ ...emptyState(), previousRequest: prior });
+	const { summary } = summaryOf();
+	restoreConversation(
+		{ kind: "resume", anchorLeafId: "u1", summary },
+		{
+			conversation,
+			store: new InMemoryArchiveStore(),
+			records: recordsOf({ pathPredecessors: [predecessorOf({ assistantEntryId: "r2", heldBack: 20 })] }),
+			sessionReader: readerOf({
+				path: [user("u1"), assistant("r1", usageOf({ input: 10 })), assistant("r2", usageOf({ input: 20 }))],
+			}),
+			estimator: ESTIMATOR,
+		},
+	);
+
+	expect(conversation.current().previousRequest?.entryId).toBe("r2");
+	expect(conversation.current().previousRequest?.heldBack).toBe(20);
+	expect(conversation.current().previousRequest?.origin).toBe("rebuilt");
+});
+
+test("navigation to a response rebuilds only its exact predecessor entry", () => {
+	const conversation = holderOf(emptyState());
+	const { summary } = summaryOf();
+	restoreConversation(
+		{ kind: "resume", anchorLeafId: "lost", summary },
+		{
+			conversation,
+			store: new InMemoryArchiveStore(),
+			records: recordsOf({ pathPredecessors: [predecessorOf({ assistantEntryId: "r1" })] }),
+			sessionReader: readerOf({
+				path: [user("u1"), assistant("r1", usageOf({ input: 10 })), assistant("r2", usageOf({ input: 20 }))],
+			}),
+			estimator: ESTIMATOR,
+		},
+	);
+
+	expect(conversation.current().previousRequest).toBeUndefined();
+});
+
+test("the next settled record after resume retains live accrual and writes the reconciled predecessor", () => {
+	const prior: PreviousRequest = {
+		entryId: "r1",
+		provider: "anthropic",
+		model: "claude-opus-5-5",
+		timestampMs: 1000,
+		usage: usageOf({ input: 10 }),
+		valid: true,
+		heldBack: 5,
+		blockState: null,
+		recalledIds: ["a1"],
+		origin: "observed",
+		thinkingLevel: "off",
+		sigma: undefined,
+	};
+	const conversation = holderOf({
+		...emptyState(),
+		turnOrdinal: 9,
+		previousRequest: prior,
+		round: deltasOf({ heldBack: 25 }),
+	});
+	const appended: { type: string; data: unknown }[] = [];
+	const records: RecordStore = {
+		...recordsOf({}),
+		append: (type, data) => appended.push({ type, data }),
+	};
+	const { summary } = summaryOf();
+	restoreConversation(
+		{ kind: "resume", anchorLeafId: "u1", summary },
+		{
+			conversation,
+			store: new InMemoryArchiveStore(),
+			records,
+			sessionReader: readerOf({ path: [user("u1"), assistant("r1", usageOf({ input: 10 }))] }),
+			estimator: ESTIMATOR,
+		},
+	);
+	settleRoundRecord({ conversation, records });
+
+	expect(appended).toEqual([
+		{ type: TAIKNR_ROUND_RECORD_TYPE, data: recordOf({ heldBack: 25 }, { turnOrdinal: 9, recalledTurns: {} }) },
+		{
+			type: TAIKNR_PREVIOUS_REQUEST_TYPE,
+			data: predecessorOf({ assistantEntryId: "r1", heldBack: 5, blockState: null }),
+		},
+	]);
+});
+
+test("resume restores only the summary keyed to the newest assistant entry", () => {
+	const { summary } = summaryOf({ key: "old", text: "old text" });
+	restoreConversation(
+		{ kind: "resume", anchorLeafId: "u1", summary },
+		{
+			conversation: holderOf(emptyState()),
+			store: new InMemoryArchiveStore(),
+			records: recordsOf({
+				fileSummaries: [
+					{ assistantEntryId: "r1", text: "matching", spendDollars: 0.25 },
+					{ assistantEntryId: "other", text: "newer but wrong", spendDollars: 0.5 },
+				],
+			}),
+			sessionReader: readerOf({ path: [user("u1"), assistant("r1")], newestAssistantEntryId: "r1" }),
+			estimator: ESTIMATOR,
+		},
+	);
+
+	expect(summary.current()).toEqual({ key: "r1", text: "matching" });
+});
+
+test("a fresh first activation clears an unmatched previous session summary after successful reads", () => {
+	const { summary } = summaryOf({ key: "old", text: "old text" });
+	restoreConversation(
+		{ kind: "start", summary, clearUnmatchedSummary: true },
+		{
+			conversation: holderOf(emptyState()),
+			store: new InMemoryArchiveStore(),
+			records: recordsOf({}),
+			sessionReader: readerOf({ path: [user("u1"), assistant("r1")], newestAssistantEntryId: "r1" }),
+			estimator: ESTIMATOR,
+		},
+	);
+
+	expect(summary.current()).toBeUndefined();
+});
+
+test("resume clears a stored summary when the newest assistant has no exact matching entry", () => {
+	const { summary } = summaryOf({ key: "old", text: "old text" });
+	restoreConversation(
+		{ kind: "resume", anchorLeafId: "u1", summary },
+		{
+			conversation: holderOf(emptyState()),
+			store: new InMemoryArchiveStore(),
+			records: recordsOf({}),
+			sessionReader: readerOf({ path: [user("u1"), assistant("r1")], newestAssistantEntryId: "r1" }),
+			estimator: ESTIMATOR,
+		},
+	);
+
+	expect(summary.current()).toBeUndefined();
+});
+
+test("resume onto an empty branch clears path state but preserves live financial accrual", () => {
+	const conversation = holderOf({
+		...emptyState(),
+		turnOrdinal: 9,
+		recalledTurns: { a1: 5 },
+		round: deltasOf({ heldBack: 25 }),
+	});
+	const store = new InMemoryArchiveStore();
+	store.addBatch([{ ...archived("a1"), stubSize: 20, outputSize: 100, measured: true }]);
+	const { summary } = summaryOf({ key: "old", text: "old text" });
+	restoreConversation(
+		{ kind: "resume", anchorLeafId: undefined, summary },
+		{ conversation, store, records: recordsOf({}), sessionReader: readerOf({ path: [] }), estimator: ESTIMATOR },
+	);
+
+	expect(conversation.current().turnOrdinal).toBe(0);
+	expect(conversation.current().recalledTurns).toEqual({});
+	expect(conversation.current().round.heldBack).toBe(25);
+	expect(store.getAll()).toEqual([]);
+	expect(summary.current()).toBeUndefined();
+});
+
+test("a failed resume leaves the archive, live state and summary untouched", () => {
+	const seeded = { ...emptyState(), turnOrdinal: 9, round: deltasOf({ heldBack: 25 }) };
+	const conversation = holderOf(seeded);
+	const store = new InMemoryArchiveStore();
+	store.addBatch([{ ...archived("a1"), stubSize: 20, outputSize: 100, measured: true }]);
+	const { summary } = summaryOf({ key: "old", text: "old text" });
+	const reader = readerOf({ path: [user("u1")], batches: [[archived("a2")]] });
+
+	expect(() =>
+		restoreConversation(
+			{ kind: "resume", anchorLeafId: "u1", summary },
+			{
+				conversation,
+				store,
+				records: recordsOf({}),
+				sessionReader: {
+					...reader,
+					path: () => {
+						throw new Error("branch read failed");
+					},
+				},
+				estimator: ESTIMATOR,
+			},
+		),
+	).toThrow("branch read failed");
+	expect(conversation.current()).toEqual(seeded);
+	expect(store.getAll().map((item) => item.id)).toEqual(["a1"]);
+	expect(summary.current()).toEqual({ key: "old", text: "old text" });
 });
 
 test("running the same start twice leaves the state identical and the totals folded once", () => {
@@ -533,6 +847,31 @@ test("a compaction prunes p1 from the pending list and marks p2, over one deriva
 	// heldIds stays store-only, so no pending id reaches the store-backed tally.
 	expect(state.recalledTurns).toEqual({});
 	expect(state.turnOrdinal).toBe(7);
+});
+
+test("continuing after compaction prunes staged items while retaining the live turn and accrual", () => {
+	const conversation = holderOf({
+		...emptyState(),
+		turnOrdinal: 7,
+		round: deltasOf({ heldBack: 25 }),
+		pendingItems: [pendingItem("p1"), pendingItem("p2"), pendingItem("p3")],
+	});
+	const { summary } = summaryOf();
+	restoreConversation(
+		{ kind: "resume", anchorLeafId: "u1", summary },
+		{
+			conversation,
+			store: new InMemoryArchiveStore(),
+			records: recordsOf({}),
+			sessionReader: readerOf({ path: twoCompactionPendingPath() }),
+			estimator: ESTIMATOR,
+		},
+	);
+
+	expect(conversation.current().pendingItems.map((entry) => entry.id)).toEqual(["p2", "p3"]);
+	expect(conversation.current().marks.get("p2")).toEqual({ turn: 0, recalledTurns: 0 });
+	expect(conversation.current().turnOrdinal).toBe(7);
+	expect(conversation.current().round.heldBack).toBe(25);
 });
 
 test("a tree jump prunes p1 from the pending list and marks p2 on the new path", () => {

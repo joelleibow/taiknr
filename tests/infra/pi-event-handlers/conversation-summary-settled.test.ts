@@ -49,14 +49,16 @@ function harness(
 	summarizer.answer(options.answer ?? { text: "Goal: g" });
 	const notified: string[] = [];
 
-	registerConversationSummarySettledHandler(createGatedPi(fake.pi, session), {
+	registerConversationSummarySettledHandler(createGatedPi(fake.pi, session, "settled-producer"), {
 		config: session,
 		summary,
 		conversation,
 	});
 
-	const fire = () =>
-		fake.registered[0].handler(
+	const fire = () => {
+		session.openTurn();
+		session.closeTurn();
+		return fake.registered[0].handler(
 			{ type: "agent_settled", aborted: false },
 			createContextStub({
 				cwd: "/work",
@@ -66,6 +68,7 @@ function harness(
 				notify: (message: string) => notified.push(message),
 			}),
 		);
+	};
 
 	return { fake, session, conversation, summary, summarizer, notified, fire };
 }
@@ -74,6 +77,24 @@ function harness(
 function summaryEntries(fake: ReturnType<typeof createFakePi>) {
 	return fake.appended.filter((entry) => entry.customType === TAIKNR_SUMMARY_ENTRY_TYPE);
 }
+
+test("the summary-off producer claims its closed turn for only its own delivery", () => {
+	const fake = createFakePi();
+	const session = createSessionConfig();
+	session.assign({ status: "ready", config: { ...CONFIG, conversationSummaryEnabled: false } });
+	session.openTurn();
+	session.closeTurn();
+	registerConversationSummarySettledHandler(createGatedPi(fake.pi, session, "settled-producer"), {
+		config: session,
+		summary: createConversationSummaryState(),
+		conversation: createConversationStateHolder(),
+	});
+	const delivery = { type: "agent_settled", aborted: false };
+	fake.registered[0].handler(delivery, createContextStub({ cwd: "/work", trusted: false, branch: BRANCH }));
+
+	expect(session.permitsSettled(delivery)).toBe(true);
+	expect(session.permitsSettled({ type: "agent_settled", aborted: false })).toBe(false);
+});
 
 test("H1: the handler returns before the summarizer answers, having started one call", async () => {
 	const { fire, summary, summarizer } = harness({ answer: "hang" });
@@ -169,11 +190,13 @@ test("H9: a run with the summary switched off makes no call even when its model 
 	const summary = createConversationSummaryState();
 	const summarizer = createSummarizerFake();
 	const notified: string[] = [];
-	registerConversationSummarySettledHandler(createGatedPi(fake.pi, session), {
+	registerConversationSummarySettledHandler(createGatedPi(fake.pi, session, "settled-producer"), {
 		config: session,
 		summary,
 		conversation,
 	});
+	session.openTurn();
+	session.closeTurn();
 
 	fake.registered[0].handler(
 		{ type: "agent_settled", aborted: false },

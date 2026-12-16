@@ -43,13 +43,14 @@ export type SummaryWriteOutcome = "stored" | "cancelled" | "superseded" | "shutd
 /**
  * The session's summary, keyed on the entry id the summary was written for. `write` resolves to the
  * call's outcome; the five outcomes are `SummaryWriteOutcome`'s. `cancel` ends the request in flight,
- * `restore` replaces the text the state holds, and `shutdown` ends the session's summary for good.
+ * `restore` replaces or clears the text the state holds, and `shutdown` ends the session's summary for good.
  */
 export interface ConversationSummaryState {
 	current(): { key: string; text: string } | undefined;
 	write(key: string, produce: (signal: AbortSignal) => Promise<string | undefined>): Promise<SummaryWriteOutcome>;
 	cancel(): void;
 	restore(key: string, text: string): void;
+	restore(): void;
 	shutdown(): void;
 }
 

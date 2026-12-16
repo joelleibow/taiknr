@@ -160,11 +160,142 @@ function drive() {
 	return { fake, summarizer, signals, requests, classify, dispatch, branch, assistantId, order };
 }
 
+test("listed startup stays silent and first idle selection restores before one display installation", () => {
+	writeFileSync(join(agentDirectory, CONFIG_FILE_NAME), JSON.stringify({ disabledModels: ["p/listed"] }));
+	const fake = createFakePi();
+	const listed = { provider: "p", id: "listed" };
+	const next = { provider: "p", id: "next" };
+	const listedContext = createContextStub({ cwd: workDirectory, trusted: false, model: listed });
+	const nextContext = createContextStub({ cwd: workDirectory, trusted: false, model: next });
+	const reads: number[] = [];
+	const readBranch = nextContext.sessionManager.getBranch.bind(nextContext.sessionManager);
+	vi.spyOn(nextContext.sessionManager, "getBranch").mockImplementation(() => {
+		reads.push(fake.emitted.length);
+		return readBranch();
+	});
+	taiknr(fake.pi);
+	for (const registration of fake.registered.filter(({ event }) => event === "session_start")) {
+		registration.handler({ type: "session_start", reason: "startup" }, listedContext);
+	}
+	expect(fake.emitted).toEqual([]);
+	for (const registration of fake.registered.filter(({ event }) => event === "model_select")) {
+		registration.handler({ type: "model_select", model: next, previousModel: listed, source: "set" }, nextContext);
+	}
+	expect(fake.emitted.filter(({ channel }) => channel === "jefferson:registration")).toHaveLength(1);
+	expect(fake.emitted.filter(({ channel }) => channel === "jefferson:update")).toHaveLength(19);
+	expect(reads[0]).toBe(0);
+	expect(reads).toContain(1);
+});
+
+test.each([
+	['{"enabled":false}', false],
+	['{"enabled":"invalid"}', true],
+])("inactive startup %s never registers a display", (config, rejected) => {
+	writeFileSync(join(agentDirectory, CONFIG_FILE_NAME), config);
+	const fake = createFakePi();
+	const ctx = createContextStub({ cwd: workDirectory, trusted: false, hostReadsThrow: true });
+	Object.defineProperty(ctx, "model", { value: undefined });
+	taiknr(fake.pi);
+	let failure: unknown;
+	try {
+		for (const registration of fake.registered.filter(({ event }) => event === "session_start")) {
+			registration.handler({ type: "session_start", reason: "startup" }, ctx);
+		}
+	} catch (error) {
+		failure = error;
+	}
+
+	expect(failure instanceof Error).toBe(rejected);
+	expect(fake.emitted).toEqual([]);
+});
+
+test("a failed resume is silent and a fresh start reuses the installed declaration", () => {
+	writeFileSync(join(agentDirectory, CONFIG_FILE_NAME), JSON.stringify({ disabledModels: ["p/listed"] }));
+	const fake = createFakePi();
+	const listed = { provider: "p", id: "listed" };
+	const active = { provider: "p", id: "active" };
+	const normal = createContextStub({ cwd: workDirectory, trusted: false, model: active });
+	const disabled = createContextStub({ cwd: workDirectory, trusted: false, model: listed });
+	const broken = createContextStub({ cwd: workDirectory, trusted: false, model: active });
+	expect(broken.model?.id).toBe("active");
+	const cause = new Error("branch read failed");
+	vi.spyOn(broken.sessionManager, "getBranch").mockImplementation(() => {
+		throw cause;
+	});
+	const logs = [vi.spyOn(console, "log"), vi.spyOn(console, "warn"), vi.spyOn(console, "error")];
+	taiknr(fake.pi);
+	const dispatch = (event: string, payload: unknown, context: typeof normal) => {
+		for (const registration of fake.registered.filter(({ event: name }) => name === event))
+			registration.handler(payload, context);
+	};
+	dispatch("session_start", { type: "session_start", reason: "startup" }, normal);
+	dispatch("model_select", { type: "model_select", model: listed, previousModel: active, source: "set" }, disabled);
+	const before = fake.emitted.length;
+	let caught: unknown;
+	try {
+		dispatch("model_select", { type: "model_select", model: active, previousModel: listed, source: "set" }, broken);
+	} catch (error) {
+		caught = error;
+	}
+
+	expect(caught).toBeInstanceOf(Error);
+	expect((caught as Error).message).toContain("model_select");
+	expect((caught as Error).message).toContain("p/active");
+	expect((caught as Error).cause).toBe(cause);
+	expect(fake.emitted).toHaveLength(before);
+	for (const log of logs) expect(log).not.toHaveBeenCalled();
+	dispatch("session_start", { type: "session_start", reason: "reload" }, normal);
+	expect(fake.emitted.filter(({ channel }) => channel === "jefferson:registration")).toHaveLength(1);
+	expect(fake.emitted.length).toBeGreaterThan(before);
+	for (const log of logs) log.mockRestore();
+});
+
+test("an older suspended settled delivery cannot write after a newer delivery claims its tail", async () => {
+	const fake = createFakePi();
+	const ctx = createContextStub({ cwd: workDirectory, trusted: false });
+	const old = { type: "agent_settled" as const, aborted: false };
+	const newer = { type: "agent_settled" as const, aborted: false };
+	let release: (() => void) | undefined;
+	let reached: (() => void) | undefined;
+	const paused = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	const entered = new Promise<void>((resolve) => {
+		reached = resolve;
+	});
+	fake.pi.on("agent_settled", async (event) => {
+		if (event === old) {
+			reached?.();
+			await paused;
+		}
+	});
+	taiknr(fake.pi);
+	const dispatch = async (event: string, payload: unknown) => {
+		for (const registration of fake.registered.filter(({ event: name }) => name === event)) {
+			await registration.handler(payload, ctx);
+		}
+	};
+	await dispatch("session_start", { type: "session_start", reason: "startup" });
+	await dispatch("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 0 });
+	await dispatch("agent_end", { type: "agent_end", messages: [] });
+	const olderDelivery = dispatch("agent_settled", old);
+	await entered;
+	await dispatch("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 1 });
+	await dispatch("agent_end", { type: "agent_end", messages: [] });
+	await dispatch("agent_settled", newer);
+	release?.();
+	await olderDelivery;
+
+	expect(fake.appended.filter(({ customType }) => customType === TAIKNR_ROUND_RECORD_TYPE)).toHaveLength(1);
+});
+
 test("round-open cancels the summary in flight before the scorer reads the request", async () => {
 	const { summarizer, signals, requests, dispatch } = drive();
 	summarizer.answer("hang");
 
 	await dispatch("session_start", { type: "session_start", reason: "startup" });
+	await dispatch("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 0 });
+	await dispatch("agent_end", { type: "agent_end", messages: [] });
 	await dispatch("agent_settled", { type: "agent_settled" });
 	await vi.waitFor(() => expect(summarizer.calls).toHaveLength(1));
 
@@ -266,6 +397,8 @@ test("figures-turn's push carries the response the facts bridge has just applied
 test("figures-settled's push follows the round record that settled the run", async () => {
 	const { dispatch, order } = drive();
 	await dispatch("session_start", { type: "session_start", reason: "startup" });
+	await dispatch("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 0 });
+	await dispatch("agent_end", { type: "agent_end", messages: [] });
 	const from = order.length;
 
 	await dispatch("agent_settled", { type: "agent_settled", aborted: false });

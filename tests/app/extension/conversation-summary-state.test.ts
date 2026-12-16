@@ -200,6 +200,14 @@ test("a restore replaces the summary the state holds", () => {
 	expect(state.current()).toEqual({ key: "k1", text: "A" });
 });
 
+test("restoring an absent summary clears previously stored text", () => {
+	const state = createConversationSummaryState();
+	state.restore("old", "old text");
+	state.restore();
+
+	expect(state.current()).toBeUndefined();
+});
+
 test("a restore while a write is in flight leaves that write to store its own result", async () => {
 	const state = createConversationSummaryState();
 	const write = held();

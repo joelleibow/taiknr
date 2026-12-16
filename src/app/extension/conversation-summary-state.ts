@@ -4,7 +4,7 @@ import type { ConversationSummaryState, SummaryWriteOutcome } from "../../use-ca
  * One session's summary: `{ key, text }` where the key is the entry id the summary was written for.
  * A write clears the summary when it fires; a newer write ends the older one as superseded; a cancel
  * ends the newest one as cancelled; a shutdown ends whatever is in flight as shutdown; and a producer
- * that answers with no text leaves the write failed. `restore` replaces the text the state holds and
+ * that answers with no text leaves the write failed. `restore` replaces or clears the text and
  * leaves a write in flight alone, so that write stores its own result when it completes. The state is
  * per factory call, so nothing is persisted.
  */
@@ -47,8 +47,8 @@ export function createConversationSummaryState(): ConversationSummaryState {
 			inFlight?.abort();
 		},
 
-		restore(key, text) {
-			stored = { key, text };
+		restore(key?: string, text?: string) {
+			stored = key === undefined || text === undefined ? undefined : { key, text };
 		},
 
 		shutdown() {

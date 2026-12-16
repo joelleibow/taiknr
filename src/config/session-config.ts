@@ -33,6 +33,7 @@ export type ActivationDecision =
 			readonly status: "restore-failed";
 			readonly failure: ActivationFailure;
 			readonly selection: ModelSelection | undefined;
+			readonly listed: boolean;
 	  }
 	| { readonly status: "model-listed"; readonly selection: ModelSelection }
 	| { readonly status: "awaiting-next-turn"; readonly selection: ModelSelection | undefined };
@@ -40,11 +41,17 @@ export type ActivationDecision =
 export interface SessionConfig {
 	readonly state: SessionConfigState;
 	readonly decision: ActivationDecision;
+	readonly status: { readonly decision: ActivationDecision; readonly active: boolean };
 	readonly selection: ModelSelection | undefined;
 	readonly activationCandidate: object;
 	readonly hasActivated: boolean;
 	readonly anchorLeafId: string | undefined;
 	captureActivation(): ActivationLease | undefined;
+	assessSelection(
+		model: ModelSelection | undefined,
+		live: ModelSelection | undefined,
+		previous?: ModelSelection,
+	): "stale" | "capture-anchor" | "other";
 	select(
 		model: ModelSelection | undefined,
 		live: ModelSelection | undefined,
@@ -53,6 +60,10 @@ export interface SessionConfig {
 	): void;
 	openTurn(): void;
 	closeTurn(): void;
+	permitsBeforeSettle(): boolean;
+	permitsSettledProducer(): boolean;
+	permitsSettled(delivery: object): boolean;
+	claimSettled(delivery: object): void;
 	commitActivation(candidate: object): void;
 	failActivation(failure: ActivationFailure): void;
 	freshStart(): void;
@@ -75,6 +86,7 @@ export function createSessionConfig(): SessionConfig {
 	let hasActivated = false;
 	let anchorLeafId: string | undefined;
 	let cancellation = new AbortController();
+	let finalTurn: { generation: number; closed: boolean; delivery: object | undefined } | undefined;
 
 	function isListed(model: ModelSelection | undefined): boolean {
 		return (
@@ -84,11 +96,33 @@ export function createSessionConfig(): SessionConfig {
 		);
 	}
 
+	function assessSelection(
+		model: ModelSelection | undefined,
+		live: ModelSelection | undefined,
+		previous?: ModelSelection,
+	): "stale" | "capture-anchor" | "other" {
+		if (model?.provider !== live?.provider || model?.id !== live?.id) return "stale";
+		return decision().status === "active" && !candidateClosed && isListed(model) && !isListed(previous)
+			? "capture-anchor"
+			: "other";
+	}
+
+	function closedAdmission(): typeof finalTurn {
+		if (
+			finalTurn?.closed !== true ||
+			finalTurn.generation !== generation ||
+			candidateClosed ||
+			decision().status !== "active"
+		)
+			return undefined;
+		return finalTurn;
+	}
+
 	function decision(): ActivationDecision {
 		if (state.status === "unresolved") return { status: "unresolved" };
 		if (state.status === "rejected") return { status: "rejected", error: state.error };
 		if (!state.config.enabled) return { status: "global-off" };
-		if (failure !== undefined) return { status: "restore-failed", failure, selection };
+		if (failure !== undefined) return { status: "restore-failed", failure, selection, listed: isListed(selection) };
 		if (selection !== undefined && isListed(selection)) return { status: "model-listed", selection };
 		if (pending) return { status: "awaiting-next-turn", selection };
 		return { status: "active" };
@@ -100,6 +134,10 @@ export function createSessionConfig(): SessionConfig {
 		},
 		get decision() {
 			return decision();
+		},
+		get status() {
+			const current = decision();
+			return { decision: current, active: current.status === "active" && !candidateClosed };
 		},
 		get selection() {
 			return selection;
@@ -126,13 +164,15 @@ export function createSessionConfig(): SessionConfig {
 		assign(next) {
 			state = next;
 		},
+		assessSelection,
 		select(model, live, previous, leafId) {
-			if (model?.provider !== live?.provider || model?.id !== live?.id) return;
+			const assessment = assessSelection(model, live, previous);
+			if (assessment === "stale") return;
 			if (selection?.provider !== model?.provider || selection?.id !== model?.id) candidateVersion = {};
 			const wasListed = isListed(selection) || isListed(previous);
 			const nextListed = isListed(model);
 			if ((nextListed || isListed(previous)) && !candidateClosed) {
-				anchorLeafId = nextListed ? leafId : undefined;
+				anchorLeafId = assessment === "capture-anchor" ? leafId : undefined;
 				generation++;
 				candidateClosed = true;
 			}
@@ -147,10 +187,30 @@ export function createSessionConfig(): SessionConfig {
 		},
 		openTurn() {
 			turnUnderway = true;
+			finalTurn =
+				decision().status === "active" && !candidateClosed
+					? { generation, closed: false, delivery: undefined }
+					: undefined;
 			if (pending) pendingEligible = true;
 		},
 		closeTurn() {
+			if (turnUnderway && finalTurn !== undefined) finalTurn.closed = true;
 			turnUnderway = false;
+		},
+		permitsBeforeSettle() {
+			const admission = closedAdmission();
+			return admission !== undefined && admission.delivery === undefined;
+		},
+		permitsSettledProducer() {
+			const admission = closedAdmission();
+			return admission !== undefined && admission.delivery === undefined;
+		},
+		permitsSettled(delivery) {
+			return closedAdmission()?.delivery === delivery;
+		},
+		claimSettled(delivery) {
+			const admission = closedAdmission();
+			if (admission !== undefined && admission.delivery === undefined) admission.delivery = delivery;
 		},
 		commitActivation(candidate) {
 			if (candidate !== candidateVersion || !candidateClosed) return;
@@ -160,6 +220,7 @@ export function createSessionConfig(): SessionConfig {
 			pendingEligible = false;
 			candidateClosed = false;
 			cancellation = new AbortController();
+			if (turnUnderway) finalTurn = { generation, closed: false, delivery: undefined };
 			hasActivated = true;
 		},
 		failActivation(next) {
@@ -177,6 +238,7 @@ export function createSessionConfig(): SessionConfig {
 			state = { status: "unresolved" };
 			selection = undefined;
 			turnUnderway = false;
+			finalTurn = undefined;
 			anchorLeafId = undefined;
 			pending = false;
 			pendingEligible = false;

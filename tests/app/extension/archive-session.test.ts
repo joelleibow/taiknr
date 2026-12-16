@@ -125,6 +125,13 @@ function latestToolResultEntryId(session: AgentSession): string {
 	return entry.id;
 }
 
+/** The named model configured for the session fixture. */
+function fauxModel(faux: FauxProviderHandle, id: "active" | "listed") {
+	const model = faux.getModel(id);
+	if (model === undefined) throw new Error(`missing faux model ${id}`);
+	return model;
+}
+
 /** Queue the two responses a settled tool run needs: the call, then the turn that settles it. */
 function queueToolRun(faux: FauxProviderHandle): void {
 	faux.setResponses([
@@ -132,6 +139,80 @@ function queueToolRun(faux: FauxProviderHandle): void {
 		fauxAssistantMessage([fauxText("done")], { stopReason: "stop" }),
 	]);
 }
+
+test("a listed startup leaves results raw and only later active work is archived", async () => {
+	writeClassifierAgentConfig(agentDirectory, { disabledModels: ["faux/listed"] });
+	const { errors, faux, session } = await sessionHarness({ workDirectory, agentDirectory }, { initialModel: "listed" });
+	queueToolRun(faux);
+	await session.prompt("run while listed");
+	const ignoredId = latestToolResultEntryId(session);
+	expect(sideStoreBatches(session)).toEqual([]);
+	expect(contextEdits(session)).toEqual([]);
+
+	await session.setModel(fauxModel(faux, "active"));
+	queueToolRun(faux);
+	await session.prompt("run after activation");
+	const admittedId = latestToolResultEntryId(session);
+
+	expect(errors).toEqual([]);
+	expect(admittedId).not.toBe(ignoredId);
+	expect(
+		sideStoreBatches(session)
+			.flat()
+			.map(({ id }) => id),
+	).toEqual([admittedId]);
+	expect(contextEdits(session).map(({ targetId }) => targetId)).toEqual([admittedId]);
+});
+
+test("a switch to a listed model keeps older stubs and does not archive new results", async () => {
+	writeClassifierAgentConfig(agentDirectory, { disabledModels: ["faux/listed"] });
+	const { errors, faux, session } = await sessionHarness({ workDirectory, agentDirectory });
+	queueToolRun(faux);
+	await session.prompt("first active run");
+	const firstId = latestToolResultEntryId(session);
+	await session.setModel(fauxModel(faux, "listed"));
+	queueToolRun(faux);
+	await session.prompt("listed run");
+	const ignoredId = latestToolResultEntryId(session);
+	await session.setModel(fauxModel(faux, "active"));
+	faux.setResponses([fauxAssistantMessage([fauxText("done")], { stopReason: "stop" })]);
+	await session.prompt("active again");
+
+	expect(errors).toEqual([]);
+	expect(
+		sideStoreBatches(session)
+			.flat()
+			.map(({ id }) => id),
+	).toEqual([firstId]);
+	expect(contextEdits(session).map(({ targetId }) => targetId)).toEqual([firstId]);
+	expect(ignoredId).not.toBe(firstId);
+});
+
+test("a staged item and its original blocks survive a listed gap until a later admitted settlement", async () => {
+	writeClassifierAgentConfig(agentDirectory, { disabledModels: ["faux/listed"] });
+	const { errors, faux, session, state } = await sessionHarness(
+		{ workDirectory, agentDirectory },
+		{ abortInTool: true },
+	);
+	faux.setResponses([fauxAssistantMessage([fauxToolCall("big_out", {}, { id: "call-1" })], { stopReason: "toolUse" })]);
+	await session.prompt("stage and abort");
+	const pendingId = latestToolResultEntryId(session);
+	expect(sideStoreBatches(session)).toEqual([]);
+	await session.setModel(fauxModel(faux, "listed"));
+	await session.setModel(fauxModel(faux, "active"));
+	state.abortInTool = false;
+	faux.setResponses([fauxAssistantMessage([fauxText("done")], { stopReason: "stop" })]);
+	await session.prompt("settle later");
+
+	expect(errors).toEqual([]);
+	expect(
+		sideStoreBatches(session)
+			.flat()
+			.map(({ id }) => id),
+	).toEqual([pendingId]);
+	const edit = contextEdits(session).find(({ targetId }) => targetId === pendingId);
+	expect(edit?.replacement?.content).toContainEqual(IMAGE);
+});
 
 test("a settled run stubs its large output, keeps the image and records the item", async () => {
 	const { errors, faux, session } = await sessionHarness({ workDirectory, agentDirectory });

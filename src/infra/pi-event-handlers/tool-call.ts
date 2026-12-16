@@ -12,8 +12,7 @@ export function registerToolCallHandler(pi: ExtensionAPI, argsByCallId: Map<stri
 		} catch {
 			serialized = "";
 		}
-		// shortcut: one ≤120-character summary per top-level call lives for the session's lifetime
-		// because no locked signature offers a release point; upgrade when one does (M6).
+		// shortcut: summaries accumulate while continuously active; release at settlement if it owns this map.
 		argsByCallId.set(event.toolCallId, summarizeArguments(serialized));
 	});
 }

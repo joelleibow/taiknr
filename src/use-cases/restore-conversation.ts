@@ -27,10 +27,11 @@ import type {
 	SizeEstimator,
 } from "./ports.js";
 
-/** The three events that restore, the two that carry a summary naming themselves. */
+/** The events that restore; all but compaction carry the summary holder. */
 export type RestoreEvent =
-	| { kind: "start"; summary: ConversationSummaryState }
+	| { kind: "start"; summary: ConversationSummaryState; clearUnmatchedSummary?: boolean }
 	| { kind: "tree"; summary: ConversationSummaryState }
+	| { kind: "resume"; anchorLeafId: string | undefined; summary: ConversationSummaryState }
 	| { kind: "compact" };
 
 export interface RestoreConversationDeps {
@@ -71,8 +72,7 @@ function summaryFor(
  * its own compaction epoch. A rebuilt predecessor records no thinking level. No match leaves no
  * predecessor, and an older response is never scanned back to.
  */
-function rebuiltPrevious(path: readonly PathEntry[], records: RecordStore): PreviousRequest | undefined {
-	const index = path.findLastIndex((entry) => entry.kind === "assistant" && isPreviousCandidate(entry.usage));
+function rebuiltPrevious(path: readonly PathEntry[], records: RecordStore, index: number): PreviousRequest | undefined {
 	const candidate = path[index];
 	if (candidate === undefined || candidate.kind !== "assistant") return undefined;
 	const match = records
@@ -107,7 +107,7 @@ function keptBatches(
  * Restore what one event restores, as design §3.6 lists it. Every read — the branch's batches, the
  * path's entries and records, the file's records and summary entries, and the sizing of old items —
  * happens before anything mutates, so a throw leaves the store and the state as they were. Then the
- * store is replaced whole, the summary restored when one matches, and the state replaced by one update.
+ * store is replaced whole, the summary restored when one matches (or cleared on resume), and the state updated.
  */
 export function restoreConversation(event: RestoreEvent, deps: RestoreConversationDeps): void {
 	const path = deps.sessionReader.path();
@@ -134,10 +134,25 @@ export function restoreConversation(event: RestoreEvent, deps: RestoreConversati
 	const sigma = epochSigmas(path);
 	const latest = onPath[onPath.length - 1]?.record.path;
 	// The predecessor's read runs with the others, before the store or the state changes.
-	const previousRequest = rebuiltPrevious(path, deps.records);
+	const lastCandidateIndex = path.findLastIndex(
+		(entry) => entry.kind === "assistant" && isPreviousCandidate(entry.usage),
+	);
+	const rebuilt = rebuiltPrevious(path, deps.records, lastCandidateIndex);
+	const continued =
+		event.kind === "resume" &&
+		event.anchorLeafId !== undefined &&
+		path.some((entry) => entry.id === event.anchorLeafId);
+	const livePrevious = deps.conversation.current().previousRequest;
+	const lastCandidate = path[lastCandidateIndex];
+	const previousRequest =
+		continued && livePrevious?.origin === "observed" && livePrevious.entryId === lastCandidate?.id
+			? livePrevious
+			: rebuilt;
 
 	hydrateArchiveStore(kept, deps.store, deps.estimator);
 	if (summary !== undefined) event.summary.restore(summary.key, summary.text);
+	else if (event.kind === "resume" || (event.kind === "start" && event.clearUnmatchedSummary === true))
+		event.summary.restore();
 
 	deps.conversation.update((state) => {
 		const parts: RestoredParts =
@@ -152,7 +167,19 @@ export function restoreConversation(event: RestoreEvent, deps: RestoreConversati
 						fileTotals: fileTotals ?? foldTotals([], []),
 						previousRequest,
 					}
-				: { kind: "tree", marks, heldIds, pruned, sigma, openingKey, path: latest, previousRequest };
+				: event.kind === "resume"
+					? {
+							kind: "resume",
+							continued,
+							marks,
+							heldIds,
+							pruned,
+							sigma,
+							openingKey,
+							path: latest,
+							previousRequest,
+						}
+					: { kind: "tree", marks, heldIds, pruned, sigma, openingKey, path: latest, previousRequest };
 		return restored(state, parts);
 	});
 }

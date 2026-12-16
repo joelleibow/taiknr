@@ -582,7 +582,7 @@ test("H9: a summarizer failure and a classifier failure each show their own sing
 		},
 		classify: async () => ({ stopReason: "error", errorMessage: "boom", answers: {} }),
 	});
-	registerConversationSummarySettledHandler(createGatedPi(fake.pi, session), {
+	registerConversationSummarySettledHandler(createGatedPi(fake.pi, session, "settled-producer"), {
 		config: session,
 		summary,
 		conversation,
@@ -591,6 +591,8 @@ test("H9: a summarizer failure and a classifier failure each show their own sing
 	appendAssistant(manager);
 	const notices: string[] = [];
 	const settled = fake.registered.find(({ event }) => event === "agent_settled");
+	session.openTurn();
+	session.closeTurn();
 	settled?.handler({ type: "agent_settled", aborted: false }, context(notices));
 	await vi.waitFor(() => expect(notices).toHaveLength(1));
 	expect(notices[0]).toContain("conversationSummaryProvider");

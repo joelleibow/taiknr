@@ -65,6 +65,12 @@ function harness() {
 	registerAgentBeforeSettleHandler(createGatedPi(fake.pi, session), deps);
 
 	function settle(entries: SessionBoundaryDraft[] = []) {
+		session.openTurn();
+		session.closeTurn();
+		return settleRaw(entries);
+	}
+
+	function settleRaw(entries: SessionBoundaryDraft[] = []) {
 		// The branch is read at event time, as Pi's own context would carry it.
 		const ctx = createContextStub({ cwd: "/tmp", trusted: false, branch: manager.getBranch() });
 		return fake.registered[0].handler({ type: "agent_before_settle", entries, continue: false, context: {} }, ctx);
@@ -84,8 +90,28 @@ function harness() {
 		return conversation.current().pendingItems;
 	}
 
-	return { deps, manager, pending, session, store, settle, stage };
+	return { deps, manager, pending, session, store, settle, settleRaw, stage };
 }
+
+test("a revoked run tail leaves staged content for the next admitted settlement", () => {
+	const test_ = harness();
+	test_.session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, disabledModels: ["p/listed"] } });
+	const id = test_.stage();
+	test_.session.openTurn();
+	test_.session.closeTurn();
+	const listed = { provider: "p", id: "listed" };
+	const active = { provider: "p", id: "active" };
+	test_.session.select(listed, listed);
+	test_.session.select(active, active, listed);
+	test_.session.commitActivation(test_.session.activationCandidate);
+
+	expect(test_.settleRaw()).toBeUndefined();
+	expect(test_.pending().map((entry) => entry.id)).toEqual([id]);
+	expect(test_.deps.originalContentByEntryId.has(id)).toBe(true);
+	test_.settle();
+	expect(test_.store.getAll().map((entry) => entry.id)).toEqual([id]);
+	expect(test_.deps.originalContentByEntryId.size).toBe(0);
+});
 
 test("eligible items settle as side-store first, then their replacements, after another extension's draft", () => {
 	const test_ = harness();

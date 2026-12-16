@@ -5,15 +5,28 @@ import type { SessionConfig } from "../../config/session-config.js";
 type LooseOn = (event: string, handler: (eventArg: unknown, ctx: unknown) => unknown) => () => void;
 
 /**
- * The `pi` every registrar but the config-loading `session_start` one receives: a handler runs only
- * while the session is active, and every other member is the host's own (design D3).
+ * The operational registrars' gated `pi`: entry follows the session authority and run-tail provenance,
+ * while every non-registration member is the host's own.
  */
-export function createGatedPi(pi: ExtensionAPI, session: SessionConfig): ExtensionAPI {
+export function createGatedPi(
+	pi: ExtensionAPI,
+	session: SessionConfig,
+	role: "ordinary" | "settled-producer" = "ordinary",
+): ExtensionAPI {
 	return new Proxy(pi, {
 		get(target, property, receiver) {
 			if (property !== "on") return Reflect.get(target, property, receiver);
 			return (event: string, handler: (eventArg: unknown, ctx: unknown) => unknown) => {
-				const wrapper = (eventArg: unknown, ctx: unknown) => (session.isActive() ? handler(eventArg, ctx) : undefined);
+				const wrapper = (eventArg: unknown, ctx: unknown) => {
+					if (!session.isActive()) return undefined;
+					if (event === "agent_before_settle" && !session.permitsBeforeSettle()) return undefined;
+					if (event === "agent_settled") {
+						if (eventArg === null || typeof eventArg !== "object") return undefined;
+						if (role === "settled-producer" ? !session.permitsSettledProducer() : !session.permitsSettled(eventArg))
+							return undefined;
+					}
+					return handler(eventArg, ctx);
+				};
 				return (target.on as unknown as LooseOn)(event, wrapper);
 			};
 		},

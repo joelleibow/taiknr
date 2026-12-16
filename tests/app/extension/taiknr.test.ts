@@ -17,11 +17,12 @@ function runFactory() {
 	return { events, commands };
 }
 
-test("registers the twenty lifecycle registrations and touches nothing else", () => {
+test("registers the lifecycle controls and operations and touches nothing else", () => {
 	const { events } = runFactory();
 
 	expect(events.sort()).toEqual([
 		"agent_before_settle",
+		"agent_end",
 		"agent_settled",
 		"agent_settled",
 		"agent_settled",
@@ -30,10 +31,10 @@ test("registers the twenty lifecycle registrations and touches nothing else", ()
 		"context_with_system",
 		"context_with_system",
 		"message_end",
+		"model_select",
 		"session_compact",
 		"session_compact",
 		"session_shutdown",
-		"session_start",
 		"session_start",
 		"session_tree",
 		"session_tree",
@@ -41,6 +42,8 @@ test("registers the twenty lifecycle registrations and touches nothing else", ()
 		"turn_end",
 		"turn_end",
 		"turn_end",
+		"turn_end",
+		"turn_start",
 	]);
 });
 

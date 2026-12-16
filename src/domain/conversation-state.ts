@@ -59,6 +59,17 @@ export type RestoredParts =
 			previousRequest: PreviousRequest | undefined;
 	  }
 	| {
+			kind: "resume";
+			continued: boolean;
+			marks: ReadonlyMap<string, Mark>;
+			heldIds: ReadonlySet<string>;
+			pruned: ReadonlySet<string>;
+			sigma: ReadonlyMap<string, number>;
+			path: RoundRecord["path"] | undefined;
+			openingKey: string | undefined;
+			previousRequest: PreviousRequest | undefined;
+	  }
+	| {
 			kind: "compact";
 			marks: ReadonlyMap<string, Mark>;
 			heldIds: ReadonlySet<string>;
@@ -249,6 +260,29 @@ export function restored(state: ConversationState, parts: RestoredParts): Conver
 			fileTotals: parts.fileTotals,
 			turnOrdinal: parts.path?.turnOrdinal ?? 0,
 			recalledTurns: heldTally(parts.path?.recalledTurns ?? {}, parts.heldIds),
+			previousRequest: parts.previousRequest,
+		};
+	}
+	if (parts.kind === "resume") {
+		return {
+			...state,
+			marks: parts.marks,
+			pendingItems: keptPending(state.pendingItems, parts.pruned),
+			sigma: parts.sigma,
+			openingKey: parts.openingKey,
+			turnOrdinal: parts.continued ? state.turnOrdinal : (parts.path?.turnOrdinal ?? 0),
+			recalledTurns: heldTally(
+				parts.continued ? state.recalledTurns : (parts.path?.recalledTurns ?? {}),
+				parts.heldIds,
+			),
+			requestRecalledIds: [],
+			requestThinkingLevel: emptyState().requestThinkingLevel,
+			estimatedTokens: undefined,
+			estimateMiss: undefined,
+			roundRecalledIds:
+				parts.continued && parts.openingKey !== undefined && parts.openingKey === state.openingKey
+					? state.roundRecalledIds
+					: [],
 			previousRequest: parts.previousRequest,
 		};
 	}
