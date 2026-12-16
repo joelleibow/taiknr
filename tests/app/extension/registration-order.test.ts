@@ -1054,6 +1054,48 @@ test("switching to a listed model immediately clears only a running scoring indi
 	expect(fake.emitted.slice(before)).toHaveLength(2);
 });
 
+test("a fresh start retires a running scoring indicator without later switch updates", async () => {
+	writeFileSync(
+		join(agentDirectory, CONFIG_FILE_NAME),
+		JSON.stringify({
+			decisionThreshold: 0,
+			defaultDecisionModelProvider: "test-provider",
+			defaultDecisionModel: "test-model",
+			disabledModels: ["p/listed"],
+		}),
+	);
+	const { fake, classify, ctx, dispatch } = drive();
+	const active = { provider: "p", id: "active" };
+	const listed = { provider: "p", id: "listed" };
+	let live = active;
+	Object.defineProperty(ctx, "model", { get: () => live });
+	let resolveAnswer: ((value: ReturnType<typeof answered>) => void) | undefined;
+	let markStarted: (() => void) | undefined;
+	let question: unknown;
+	const started = new Promise<void>((resolve) => {
+		markStarted = resolve;
+	});
+	classify.mockImplementation((_model, request) => {
+		question = request;
+		markStarted?.();
+		return new Promise((resolve) => {
+			resolveAnswer = resolve;
+		});
+	});
+	await dispatch("session_start", { type: "session_start", reason: "startup" });
+	await dispatch("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 0 });
+	const inFlight = dispatch("context_with_system", { type: "context_with_system", messages: [prompt("why?")] });
+	await started;
+	await dispatch("session_start", { type: "session_start", reason: "reload" });
+	const before = fake.emitted.length;
+	live = listed;
+	await dispatch("model_select", { type: "model_select", model: listed, previousModel: active, source: "set" });
+	expect(fake.emitted.slice(before)).toEqual([]);
+	resolveAnswer?.(answered(question));
+	await inFlight;
+	expect(fake.emitted.slice(before)).toEqual([]);
+});
+
 test("a returned recall list stays accepted when listing blocks its payload and response hooks", async () => {
 	writeFileSync(
 		join(agentDirectory, CONFIG_FILE_NAME),
