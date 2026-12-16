@@ -313,6 +313,41 @@ test("a tool continuation archives only its admitted result after a listed turn"
 	expect(assistantIds.at(-1)).not.toBe(assistantIds.at(-3));
 });
 
+test("earlier stubs stay in place through a listed gap and become recallable after reactivation", async () => {
+	writeClassifierAgentConfig(agentDirectory, { disabledModels: ["faux/listed"] });
+	const probe: RecallProbe = { before: [], after: [] };
+	const { errors, faux, session } = await sessionHarness(
+		{ workDirectory, agentDirectory },
+		{ beforeTaiknr: [beforeProbe(probe)], afterTaiknr: [afterProbe(probe)] },
+	);
+	guard.answer((ids) => Object.fromEntries(ids.map((id) => [id, 0.9])));
+	queueToolRun(faux);
+	await session.prompt("archive first");
+	const id = latestToolResultEntryId(session);
+	const edits = contextEdits(session);
+	const calls = guard.requests.length;
+	await session.setModel(fauxModel(faux, "listed"));
+	probe.before.length = 0;
+	probe.after.length = 0;
+	faux.setResponses([fauxAssistantMessage([fauxText("listed answer")], { stopReason: "stop" })]);
+	await session.prompt("listed question");
+	expect(probe.before).toHaveLength(1);
+	expect(probe.after).toEqual(probe.before);
+	expect(probe.after[0]).not.toContain("<recalled_context>");
+	expect(guard.requests).toHaveLength(calls);
+	expect(contextEdits(session)).toEqual(edits);
+	expect(projectedToolResult(session)?.content).toEqual([{ type: "text", text: STUB.replace("{id}", id) }, IMAGE]);
+	await session.setModel(fauxModel(faux, "active"));
+	probe.before.length = 0;
+	probe.after.length = 0;
+	faux.setResponses([fauxAssistantMessage([fauxText("active answer")], { stopReason: "stop" })]);
+	await session.prompt("active question");
+	expect(errors).toEqual([]);
+	expect(guard.requests).toHaveLength(calls + 1);
+	expect(recallBlockOf(snapshot(probe.before[0]), snapshot(probe.after[0]))).toContain(id);
+	expect(contextEdits(session)).toEqual(edits);
+});
+
 test("a staged item and its original blocks survive a listed gap until a later admitted settlement", async () => {
 	writeClassifierAgentConfig(agentDirectory, { disabledModels: ["faux/listed"] });
 	const { errors, faux, session, state } = await sessionHarness(
