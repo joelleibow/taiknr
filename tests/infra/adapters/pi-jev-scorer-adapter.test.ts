@@ -659,6 +659,29 @@ test("a chunk whose result carries an all-zero usage is an unreported call", asy
 	expect(recorded.ends[0].costDollars).toBe(0);
 });
 
+test("a chunk whose usage cannot be read is an unreported call and its error still rejects", async () => {
+	const { ctx, calls } = scorerContext({
+		classify: async (chunk) => ({
+			stopReason: "stop",
+			answers: answersFor(Object.keys(chunk.questions), 0.5),
+			usage: {} as NonNullable<Classification["usage"]>,
+		}),
+	});
+	const recorded = observer();
+
+	await expect(createPiJevScorerAdapter(ctx, CONFIG, recorded.observer).score(REQUEST)).rejects.toThrow(TypeError);
+
+	const estimator = createPiSizeEstimatorAdapter();
+	expect(recorded.ends[0].unreportedCalls).toEqual([
+		{
+			sentSize: estimator.estimate(JSON.stringify(calls[0].chunk)),
+			provider: CONFIG.defaultDecisionModelProvider,
+			model: CONFIG.defaultDecisionModel,
+			kind: "classifier",
+		},
+	]);
+});
+
 test("a chunk aborted under the guard's hang and the caller's cancel is an unreported call", async () => {
 	installClassifierGuard("hang");
 	const controller = new AbortController();
