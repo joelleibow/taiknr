@@ -393,15 +393,6 @@ test("a path with two compactions leaves the pruned item out of the store", () =
 	expect(store.getAll().map(({ id }) => id)).not.toContain(prunedId);
 });
 
-test("a successful fresh start clears a previous session summary when the new branch has no match", () => {
-	const session = createSessionConfig();
-	const { fake, summary } = register(session);
-	summary.restore("old", "old summary");
-	startSession(fake, createContextStub({ cwd: workDirectory, trusted: false, branch: [] }));
-
-	expect(summary.current()).toBeUndefined();
-});
-
 test("a fresh start after a failed resume folds the new file and clears the old live work", () => {
 	agentConfigFile('{"disabledModels":["p/listed"]}');
 	const session = createSessionConfig();

@@ -25,7 +25,7 @@ export function registerActivationTurnStartHandler(
 			restore: (kind, anchorLeafId) =>
 				restoreConversation(
 					kind === "first"
-						? { kind: "start", summary: deps.summary, clearUnmatchedSummary: true }
+						? { kind: "start", summary: deps.summary }
 						: { kind: "resume", anchorLeafId, summary: deps.summary },
 					{
 						conversation: deps.conversation,

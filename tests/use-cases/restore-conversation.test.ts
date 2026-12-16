@@ -495,22 +495,6 @@ test("resume restores only the summary keyed to the newest assistant entry", () 
 	expect(summary.current()).toEqual({ key: "r1", text: "matching" });
 });
 
-test("a fresh first activation clears an unmatched previous session summary after successful reads", () => {
-	const { summary } = summaryOf({ key: "old", text: "old text" });
-	restoreConversation(
-		{ kind: "start", summary, clearUnmatchedSummary: true },
-		{
-			conversation: holderOf(emptyState()),
-			store: new InMemoryArchiveStore(),
-			records: recordsOf({}),
-			sessionReader: readerOf({ path: [user("u1"), assistant("r1")], newestAssistantEntryId: "r1" }),
-			estimator: ESTIMATOR,
-		},
-	);
-
-	expect(summary.current()).toBeUndefined();
-});
-
 test("resume clears a stored summary when the newest assistant has no exact matching entry", () => {
 	const { summary } = summaryOf({ key: "old", text: "old text" });
 	restoreConversation(

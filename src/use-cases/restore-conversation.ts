@@ -29,7 +29,7 @@ import type {
 
 /** The events that restore; all but compaction carry the summary holder. */
 export type RestoreEvent =
-	| { kind: "start"; summary: ConversationSummaryState; clearUnmatchedSummary?: boolean }
+	| { kind: "start"; summary: ConversationSummaryState }
 	| { kind: "tree"; summary: ConversationSummaryState }
 	| { kind: "resume"; anchorLeafId: string | undefined; summary: ConversationSummaryState }
 	| { kind: "compact" };
@@ -151,8 +151,7 @@ export function restoreConversation(event: RestoreEvent, deps: RestoreConversati
 
 	hydrateArchiveStore(kept, deps.store, deps.estimator);
 	if (summary !== undefined) event.summary.restore(summary.key, summary.text);
-	else if (event.kind === "resume" || (event.kind === "start" && event.clearUnmatchedSummary === true))
-		event.summary.restore();
+	else if (event.kind === "resume") event.summary.restore();
 
 	deps.conversation.update((state) => {
 		const parts: RestoredParts =
