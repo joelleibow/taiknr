@@ -86,11 +86,15 @@ test("pending activation restores the visible old prompt before a new unpersiste
 	registerRoundOpenHandler(createGatedPi(fake.pi, session), { conversation, summary });
 	const listedContext = createContextStub({ cwd: ".", trusted: false, model: listed, branch });
 	const activeContext = createContextStub({ cwd: ".", trusted: false, model: active, branch });
+	const listedBranch = vi.spyOn(listedContext.sessionManager, "getBranch");
+	const listedEntries = vi.spyOn(listedContext.sessionManager, "getEntries");
 	const readBranch = vi.spyOn(activeContext.sessionManager, "getBranch");
 	const readEntries = vi.spyOn(activeContext.sessionManager, "getEntries");
 	fake.registered[0].handler({ type: "turn_start", turnIndex: 0, timestamp: 0 }, listedContext);
 	session.select(active, active, listed);
 	session.closeTurn();
+	expect(listedBranch).not.toHaveBeenCalled();
+	expect(listedEntries).not.toHaveBeenCalled();
 	expect(readBranch).not.toHaveBeenCalled();
 	expect(readEntries).not.toHaveBeenCalled();
 	fake.registered[0].handler({ type: "turn_start", turnIndex: 1, timestamp: 1 }, activeContext);

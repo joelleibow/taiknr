@@ -168,6 +168,23 @@ test("a listed startup leaves results raw and only later active work is archived
 	expect(contextEdits(session).map(({ targetId }) => targetId)).toEqual([admittedId]);
 });
 
+test("switching active before the first prompt admits and settles the first tool run", async () => {
+	writeClassifierAgentConfig(agentDirectory, { disabledModels: ["faux/listed"] });
+	const { errors, faux, session } = await sessionHarness({ workDirectory, agentDirectory }, { initialModel: "listed" });
+	await session.setModel(fauxModel(faux, "active"));
+	queueToolRun(faux);
+	await session.prompt("first run");
+	const id = latestToolResultEntryId(session);
+	expect(errors).toEqual([]);
+	expect(
+		sideStoreBatches(session)
+			.flat()
+			.map((item) => item.id),
+	).toEqual([id]);
+	expect(contextEdits(session).map((edit) => edit.targetId)).toEqual([id]);
+	expect(roundRecords(session)).toHaveLength(1);
+});
+
 test("a switch to a listed model keeps older stubs and does not archive new results", async () => {
 	writeClassifierAgentConfig(agentDirectory, { disabledModels: ["faux/listed"] });
 	const { errors, faux, session } = await sessionHarness({ workDirectory, agentDirectory });
