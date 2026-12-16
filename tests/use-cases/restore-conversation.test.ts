@@ -194,6 +194,32 @@ test("a start restores the path's latest record, the file's totals and the branc
 	expect(store.getAll().map((item) => item.id)).toEqual(["a1"]);
 });
 
+test("a fork folds only its copied file records once on each start", () => {
+	const first = recordOf({ heldBack: 100, spendDollars: 0.1 }, { turnOrdinal: 3, recalledTurns: {} });
+	const second = recordOf({ heldBack: 250, spendDollars: 0.2 }, { turnOrdinal: 7, recalledTurns: {} });
+	const conversation = holderOf(emptyState());
+	const { summary } = summaryOf();
+	const deps = {
+		conversation,
+		store: new InMemoryArchiveStore(),
+		records: recordsOf({
+			fileRecords: [first, second],
+			pathRecords: [
+				{ entryId: "r1", data: first },
+				{ entryId: "r2", data: second },
+			],
+		}),
+		sessionReader: readerOf({ path: [user("u1"), assistant("r1"), assistant("r2")] }),
+		estimator: ESTIMATOR,
+	};
+	for (let start = 0; start < 2; start++) {
+		restoreConversation({ kind: "start", summary }, deps);
+		expect(conversation.current().fileTotals.heldBack).toBe(350);
+		expect(conversation.current().fileTotals.spendDollars).toBeCloseTo(0.3);
+		expect(conversation.current().turnOrdinal).toBe(7);
+	}
+});
+
 test("a first activation folds file totals without carrying prior session work", () => {
 	const conversation = holderOf({
 		...emptyState(),
