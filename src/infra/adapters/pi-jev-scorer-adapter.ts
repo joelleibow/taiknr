@@ -101,8 +101,8 @@ export function createPiJevScorerAdapter(
 						kind: "classifier",
 					});
 				}
-				// A caller's cancel and the adapter's own abort both arrive as an aborted result; the
-				// caller's cancel is read from `ctx.signal` after every started call settles.
+				// An external cancel and the adapter's own abort both arrive as an aborted result; external
+				// cancellation is read from the captured Pi and caller signals after started calls settle.
 				if (result.stopReason === "aborted") return;
 				if (result.stopReason !== "stop") {
 					const reason =
