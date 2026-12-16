@@ -4,6 +4,43 @@ import { createSessionActivation } from "../../../src/app/extension/session-acti
 import { createSessionConfig } from "../../../src/config/session-config.js";
 import { DEFAULT_TAIKNR_CONFIG } from "../../../src/config/taiknr-config.js";
 
+test("relisting keeps the first anchor and does not revoke a second time", () => {
+	const session = createSessionConfig();
+	session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, disabledModels: ["p/one", "p/two"] } });
+	const active = { provider: "p", id: "active" };
+	const one = { provider: "p", id: "one" };
+	const two = { provider: "p", id: "two" };
+	const events: string[] = [];
+	let leaf = "first-leaf";
+	const activation = createSessionActivation(
+		session,
+		() => {},
+		() => {},
+	);
+	const actions = {
+		readLeafId: () => {
+			events.push("read");
+			return leaf;
+		},
+		restore: () => {
+			events.push("restore");
+		},
+		initialize: () => {
+			events.push("initialize");
+		},
+		revoke: () => {
+			events.push("revoke");
+		},
+	};
+	activation.select(active, active, undefined, actions);
+	activation.select(one, one, active, actions);
+	leaf = "later-leaf";
+	activation.select(two, two, one, actions);
+	expect(session.anchorLeafId).toBe("first-leaf");
+	expect(session.decision).toEqual({ status: "model-listed", selection: two });
+	expect(events).toEqual(["read", "revoke"]);
+});
+
 test("leaving a listed model while idle restores before opening admission and initializing", () => {
 	const session = createSessionConfig();
 	session.freshStart();

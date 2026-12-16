@@ -487,6 +487,68 @@ test("a never-admitted listed turn cannot settle after activation in the run tai
 	expect(fake.emitted.slice(offset)).toEqual([]);
 });
 
+test("declined publishing avoids figure reads across lifecycle events without changing rounds or reports", async () => {
+	const { branch } = branchOf();
+	const results: { record: unknown; notices: string[] }[] = [];
+	for (const jeffersonInstruments of [true, false]) {
+		writeFileSync(join(agentDirectory, CONFIG_FILE_NAME), JSON.stringify({ jeffersonInstruments }));
+		const fake = createFakePi();
+		const notices: string[] = [];
+		const context = () =>
+			createContextStub({
+				cwd: workDirectory,
+				trusted: false,
+				model: { provider: "p", id: "active" },
+				branch,
+				contextWindow: 200_000,
+				notify: (message) => notices.push(message),
+			});
+		taiknr(fake.pi);
+		const figureIndex: Record<string, number> = {
+			context_with_system: 2,
+			turn_end: 2,
+			agent_settled: 2,
+			session_tree: 1,
+			session_compact: 1,
+		};
+		const dispatch = async (name: string, event: unknown) => {
+			const ctx = context();
+			const reads = [
+				vi.spyOn(ctx.sessionManager, "getBranch"),
+				vi.spyOn(ctx.sessionManager, "getEntries"),
+				vi.spyOn(ctx, "getContextUsage"),
+			];
+			const registrations = fake.registered.filter(({ event: registered }) => registered === name);
+			for (const [index, registration] of registrations.entries()) {
+				const before = reads.map((read) => read.mock.calls.length);
+				await registration.handler(event, ctx);
+				if (!jeffersonInstruments && index === figureIndex[name]) {
+					expect(reads.map((read) => read.mock.calls.length)).toEqual(before);
+				}
+			}
+			if (!jeffersonInstruments && name === "session_start") expect(reads[2]).not.toHaveBeenCalled();
+		};
+		await dispatch("session_start", { type: "session_start", reason: "startup" });
+		await dispatch("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 0 });
+		await dispatch("context_with_system", { type: "context_with_system", messages: [] });
+		await dispatch("turn_end", { type: "turn_end", turnIndex: 0, toolResults: [], toolResultEntryIds: [] });
+		const settled = { type: "agent_settled", aborted: false };
+		await dispatch("agent_settled", settled);
+		await dispatch("session_compact", { type: "session_compact", reason: "manual" });
+		await dispatch("session_tree", { type: "session_tree" });
+		const records = fake.appended.filter(({ customType }) => customType === TAIKNR_ROUND_RECORD_TYPE);
+		expect(records).toHaveLength(1);
+		const command = fake.commands[0]?.options as { handler: (args: string, ctx: unknown) => Promise<void> };
+		await command.handler("session", context());
+		expect(notices).toHaveLength(1);
+		if (jeffersonInstruments)
+			expect(fake.emitted.some(({ channel }) => channel === "jefferson:registration")).toBe(true);
+		else expect(fake.emitted).toEqual([]);
+		results.push({ record: records[0].data, notices });
+	}
+	expect(results[1]).toEqual(results[0]);
+});
+
 test("an aborted admitted turn settles once without a pre-settlement delivery", async () => {
 	writeFileSync(join(agentDirectory, CONFIG_FILE_NAME), "{}");
 	const fake = createFakePi();

@@ -1225,6 +1225,45 @@ test("with the instruments switch off nothing crosses the bus, and recall still 
 	expect(bus.updates).toEqual([]);
 });
 
+test("publishing on and off archive, hydrate, and recall the same item with equal measurement metadata", async () => {
+	const metadata: unknown[] = [];
+	for (const jeffersonInstruments of [true, false]) {
+		writeClassifierAgentConfig(agentDirectory, { jeffersonInstruments, disabledModels: ["faux/listed"] });
+		const probe: RecallProbe = { before: [], after: [] };
+		const { errors, faux, session } = await sessionHarness(
+			{ workDirectory, agentDirectory },
+			{ beforeTaiknr: [beforeProbe(probe)], afterTaiknr: [afterProbe(probe)] },
+		);
+		queueToolRun(faux);
+		await session.prompt("archive");
+		const id = latestToolResultEntryId(session);
+		const batch = sideStoreBatches(session).flat();
+		expect(batch).toHaveLength(1);
+		expect(batch[0].id).toBe(id);
+		expect(contextEdits(session).map(({ targetId }) => targetId)).toEqual([id]);
+		expect(roundRecords(session)).toHaveLength(1);
+		const { outputSize, stubSize, measured, cacheWriteCost, stubbedAtTurn } = batch[0];
+		metadata.push({ outputSize, stubSize, measured, cacheWriteCost, stubbedAtTurn });
+		await session.setModel(fauxModel(faux, "listed"));
+		await session.setModel(fauxModel(faux, "active"));
+		guard.answer((ids) => Object.fromEntries(ids.map((itemId) => [itemId, 0.9])));
+		const calls = guard.requests.length;
+		probe.before.length = 0;
+		probe.after.length = 0;
+		faux.setResponses([fauxAssistantMessage([fauxText("done")], { stopReason: "stop" })]);
+		await session.prompt("recall");
+		expect(errors).toEqual([]);
+		expect(guard.requests).toHaveLength(calls + 1);
+		expect(recallBlockOf(snapshot(probe.before[0]), snapshot(probe.after[0]))).toContain(id);
+		expect(
+			readArchiveBatchesFromBranch(session.sessionManager.getBranch())
+				.flat()
+				.map((entry) => entry.id),
+		).toEqual([id]);
+	}
+	expect(metadata[1]).toEqual(metadata[0]);
+});
+
 test("the same flow with the switch on publishes the registration and the recall ids", async () => {
 	writeClassifierAgentConfig(agentDirectory, { jeffersonInstruments: true });
 	const bus = newBus();
