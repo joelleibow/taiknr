@@ -1,13 +1,19 @@
 import { type SessionBoundaryDraft, SessionManager } from "@earendil-works/pi-coding-agent";
 import { expect, test } from "vitest";
 import { createConversationStateHolder } from "../../../src/app/extension/conversation-state-holder.js";
+import { createConversationSummaryState } from "../../../src/app/extension/conversation-summary-state.js";
 import { createGatedPi } from "../../../src/app/extension/handler-gate.js";
 import { createSessionConfig } from "../../../src/config/session-config.js";
 import { DEFAULT_TAIKNR_CONFIG } from "../../../src/config/taiknr-config.js";
 import type { ArchivedItem } from "../../../src/domain/archived-output.js";
 import { stagePending } from "../../../src/domain/conversation-state.js";
-import { InMemoryArchiveStore, TAIKNR_ARCHIVE_BATCH_TYPE } from "../../../src/infra/adapters/pi-archive-adapter.js";
+import {
+	InMemoryArchiveStore,
+	readEligibleArchivedIds,
+	TAIKNR_ARCHIVE_BATCH_TYPE,
+} from "../../../src/infra/adapters/pi-archive-adapter.js";
 import { registerAgentBeforeSettleHandler } from "../../../src/infra/pi-event-handlers/agent-before-settle.js";
+import { registerSessionTreeHandler } from "../../../src/infra/pi-event-handlers/session-tree.js";
 import { createContextStub, createFakePi } from "../../support/fake-pi.js";
 
 type ToolResultMessage = import("@earendil-works/pi-coding-agent").TurnEndEvent["toolResults"][number];
@@ -111,6 +117,63 @@ test("a revoked run tail leaves staged content for the next admitted settlement"
 	test_.settle();
 	expect(test_.store.getAll().map((entry) => entry.id)).toEqual([id]);
 	expect(test_.deps.originalContentByEntryId.size).toBe(0);
+});
+
+test("revocation cannot retract returned settlement drafts and hydration removes discarded optimistic items", () => {
+	const test_ = harness();
+	test_.session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, disabledModels: ["p/listed"] } });
+	const id = test_.stage();
+	const result = test_.settle() as { entries: SessionBoundaryDraft[] };
+	const snapshot = structuredClone(result);
+	expect(result.entries).toHaveLength(2);
+	expect(test_.store.getAll().map((entry) => entry.id)).toEqual([id]);
+	const listed = { provider: "p", id: "listed" };
+	const active = { provider: "p", id: "active" };
+	test_.session.select(listed, listed);
+	expect(result).toEqual(snapshot);
+	expect(test_.store.getAll().map((entry) => entry.id)).toEqual([id]);
+	test_.session.select(active, active, listed);
+	test_.session.commitActivation(test_.session.activationCandidate);
+	const fake = createFakePi();
+	registerSessionTreeHandler(
+		createGatedPi(fake.pi, test_.session),
+		test_.store,
+		test_.deps.conversation,
+		createConversationSummaryState(),
+	);
+	const ctx = createContextStub({ cwd: ".", trusted: false, branch: test_.manager.getBranch() });
+	fake.registered[0].handler({ type: "session_tree" }, ctx);
+	expect(test_.store.getAll()).toEqual([]);
+	expect(result).toEqual(snapshot);
+});
+
+test("every partially persisted settlement edit has an earlier matching batch member", () => {
+	const test_ = harness();
+	const first = test_.stage();
+	const second = test_.stage({ toolCallId: "call-2" });
+	const base = test_.manager.getLeafId();
+	if (base === null) throw new Error("missing branch leaf");
+	const result = test_.settle() as { entries: SessionBoundaryDraft[] };
+	expect(result.entries).toHaveLength(3);
+	for (let prefix = 1; prefix <= result.entries.length; prefix++) {
+		test_.manager.branch(base);
+		const preceding = new Map<string, Omit<ArchivedItem, "rawText">>();
+		const edited: string[] = [];
+		for (const draft of result.entries.slice(0, prefix)) {
+			if (draft.type === "custom" && draft.customType === TAIKNR_ARCHIVE_BATCH_TYPE) {
+				for (const member of draft.data as Omit<ArchivedItem, "rawText">[]) preceding.set(member.id, member);
+				test_.manager.appendCustomEntry(draft.customType, draft.data);
+			} else if (draft.type === "context_edit") {
+				const member = preceding.get(draft.targetId);
+				expect(member).toEqual(stamped(draft.targetId));
+				expect(draft.replacement).toEqual({ content: [{ type: "text", text: member?.stub }] });
+				test_.manager.appendContextEdit(draft.targetId, draft.replacement);
+				edited.push(draft.targetId);
+			}
+		}
+		expect([...readEligibleArchivedIds(test_.manager.getBranch())]).toEqual(edited);
+	}
+	expect(result.entries[0]).toMatchObject({ type: "custom", data: [stamped(first), stamped(second)] });
 });
 
 test("eligible items settle as side-store first, then their replacements, after another extension's draft", () => {
