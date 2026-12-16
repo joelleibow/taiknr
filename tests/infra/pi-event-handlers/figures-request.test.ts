@@ -38,6 +38,35 @@ test("a request figure waits for its own authorized completion", () => {
 	expect(figures).toHaveLength(1);
 });
 
+test("a completed request cannot authorize figures for a different dispatch context", () => {
+	const fake = createFakePi();
+	const session = createSessionConfig();
+	session.assign({ status: "ready", config: DEFAULT_TAIKNR_CONFIG });
+	const activation = createSessionActivation(
+		session,
+		() => {},
+		() => {},
+	);
+	const owner = session.captureActivation();
+	if (owner === undefined) throw new Error("expected active owner");
+	const displays = createDisplayHolder();
+	const figures: unknown[] = [];
+	displays.install({ pushFigures: (value) => figures.push(value), pushIndicator: () => {} });
+	registerFiguresRequestHandler(createGatedPi(fake.pi, session, "request-figures", activation.permitsRequestFigures), {
+		displays,
+		conversation: createConversationStateHolder(),
+		store: new InMemoryArchiveStore(),
+	});
+	const completed = createContextStub({ cwd: ".", trusted: false, contextWindow: 1000, tokens: 123 });
+	const different = createContextStub({ cwd: ".", trusted: false, contextWindow: 1000, tokens: 456 });
+	activation.admitRequest(completed, owner).complete();
+	fake.registered[0].handler({}, completed);
+	expect(figures).toHaveLength(1);
+	fake.registered[0].handler({}, different);
+	expect(figures).toHaveLength(1);
+	expect(figures[0]).toMatchObject({ contextTokens: 123 });
+});
+
 test("with no display installed the reading is never evaluated and nothing is pushed", () => {
 	const { pushed, fire } = figuresHarness(registerFiguresRequestHandler, { hostReadsThrow: true });
 
