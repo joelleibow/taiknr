@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionCommandContext, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { createConversationStateHolder } from "../../../src/app/extension/conversation-state-holder.js";
 import { registerSessionCommand } from "../../../src/app/extension/session-command.js";
 import { createSessionConfig } from "../../../src/config/session-config.js";
@@ -159,6 +159,23 @@ test("session answers with the report, as one notify call on the info channel", 
 		"If this session were taiknr-less it would of totalled $0.0000. That's right, despite taiknr's decision model usage (and maybe even conversation summaries) costing $0.0000, the additional costs proved valuable by saving $0.0000.",
 		"Estimated total costs include estimates for 0 requests, 0 did not include the cost.",
 	]);
+});
+
+test.each(["ready", "off"] as const)("a %s session answers only through one notification", async (kind) => {
+	const { fake, notified, run } = harness({ kind });
+	const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+	const log = vi.spyOn(console, "log").mockImplementation(() => {});
+	try {
+		await run("session");
+		expect(notified).toHaveLength(1);
+		expect(fake.appended).toEqual([]);
+		expect(fake.emitted).toEqual([]);
+		expect(stdout).not.toHaveBeenCalled();
+		expect(log).not.toHaveBeenCalled();
+	} finally {
+		stdout.mockRestore();
+		log.mockRestore();
+	}
 });
 
 test.each(["", "   ", "session now", "unknown"])("the argument %j answers with the usage line", async (args) => {
