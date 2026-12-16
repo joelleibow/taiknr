@@ -631,6 +631,63 @@ test("a listed compaction refreshes marked figures and the retained item remains
 	expect(block).toContain(BIG_TEXT);
 });
 
+test("a listed tree jump refreshes the target archive on reactivation", async () => {
+	writeClassifierAgentConfig(agentDirectory, { disabledModels: ["faux/listed"] });
+	const { bus, session } = busSession();
+	const { errors, faux, session: agent } = await session;
+	queueToolRun(faux);
+	await agent.prompt("archive first");
+	const id = latestToolResultEntryId(agent);
+	expect(postedItems(bus)).toBe(1);
+	await agent.setModel(fauxModel(faux, "listed"));
+	const updates = bus.updates.length;
+	await agent.navigateTree(id, { summarize: false });
+	expect(bus.updates).toHaveLength(updates);
+	expect(projectedToolResult(agent)?.content).toEqual([{ type: "text", text: BIG_TEXT }, IMAGE]);
+	await agent.setModel(fauxModel(faux, "active"));
+	expect(errors).toEqual([]);
+	expect(postedItems(bus)).toBe(0);
+	expect(sideStoreBatches(agent)).toEqual([]);
+});
+
+test("a cancelled compaction leaves the archive eligible and emits no successful compact push", async () => {
+	const probe: RecallProbe = { before: [], after: [] };
+	const cancel: InlineExtension = (pi) => {
+		pi.on("session_before_compact", () => ({ cancel: true }));
+	};
+	const { bus, session } = busSession({
+		beforeTaiknr: [beforeProbe(probe), cancel],
+		afterTaiknr: [afterProbe(probe)],
+		settings: { compaction: { enabled: false, keepRecentTokens: 0 } },
+	});
+	const harness = await session;
+	await runTwoPrompts(harness);
+	const id = latestToolResultEntryId(harness.session);
+	const before = harness.session.sessionManager.getBranch();
+	const markers = logOf(bus).filter((entry) => entry.kind === "marker" && entry.event === "session_compact").length;
+	const updates = bus.updates.length;
+	harness.faux.setResponses([
+		fauxAssistantMessage([fauxText("history summary")], { stopReason: "stop" }),
+		fauxAssistantMessage([fauxText("turn prefix summary")], { stopReason: "stop" }),
+	]);
+	await expect(harness.session.compact()).rejects.toThrow("Compaction cancelled");
+	expect(harness.session.sessionManager.getBranch()).toEqual(before);
+	expect(logOf(bus).filter((entry) => entry.kind === "marker" && entry.event === "session_compact")).toHaveLength(
+		markers,
+	);
+	expect(bus.updates).toHaveLength(updates);
+	guard.answer((ids) => Object.fromEntries(ids.map((itemId) => [itemId, 0.9])));
+	const calls = guard.requests.length;
+	probe.before.length = 0;
+	probe.after.length = 0;
+	harness.faux.setResponses([fauxAssistantMessage([fauxText("done")], { stopReason: "stop" })]);
+	await harness.session.prompt("recall after cancellation");
+	expect(harness.errors).toEqual([]);
+	expect(guard.requests).toHaveLength(calls + 1);
+	expect(Object.keys(guard.requests.at(-1)?.body.questions ?? {})).toContain(id);
+	expect(recallBlockOf(snapshot(probe.before[0]), snapshot(probe.after[0]))).toContain(BIG_TEXT);
+});
+
 test("a trusted project file that turns taiknr off leaves the output raw", async () => {
 	mkdirSync(join(workDirectory, CONFIG_DIR_NAME), { recursive: true });
 	writeFileSync(join(workDirectory, CONFIG_DIR_NAME, CONFIG_FILE_NAME), '{"enabled":false}');

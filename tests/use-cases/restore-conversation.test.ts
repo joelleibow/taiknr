@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { createConversationStateHolder } from "../../src/app/extension/conversation-state-holder.js";
-import type { ArchivedItem, ArchivedToolOutput } from "../../src/domain/archived-output.js";
+import { type ArchivedItem, type ArchivedToolOutput, itemViews } from "../../src/domain/archived-output.js";
 import {
 	type PreviousRequestEntry,
 	type RoundDeltas,
@@ -10,6 +10,7 @@ import {
 	TAIKNR_SUMMARY_ENTRY_TYPE,
 } from "../../src/domain/conversation-record.js";
 import { type ConversationState, emptyState } from "../../src/domain/conversation-state.js";
+import { turnHeldBack } from "../../src/domain/held-back.js";
 import type { PathEntry } from "../../src/domain/path-entry.js";
 import type { PreviousRequest } from "../../src/domain/request-facts.js";
 import type { Usage } from "../../src/domain/usage.js";
@@ -988,6 +989,28 @@ test("a continued two-compaction path retains only live tally for held committed
 	expect(store.getAll().map((item) => item.id)).toEqual(["a2", "a3"]);
 	expect(state.turnOrdinal).toBe(9);
 	expect(state.recalledTurns).toEqual({ a2: 5, a3: 7 });
+});
+
+test("a restored marked item contributes no stub credit and its recall makes held back negative", () => {
+	const conversation = holderOf(emptyState());
+	const store = new InMemoryArchiveStore();
+	const { summary } = summaryOf();
+	const item: ArchivedItem = { ...archived("a1"), outputSize: 100, stubSize: 10, measured: false };
+	restoreConversation(
+		{ kind: "resume", anchorLeafId: "a1", summary },
+		{
+			conversation,
+			store,
+			records: recordsOf({}),
+			sessionReader: readerOf({ path: [toolResult("a1"), user("u1"), compaction("c1", "u1")], batches: [[item]] }),
+			estimator: ESTIMATOR,
+		},
+	);
+	const views = itemViews(store.getAll(), new Set(["a1"]), conversation.current().marks);
+	expect(views).toHaveLength(1);
+	expect(views[0].mark).toBeDefined();
+	expect(turnHeldBack(views, [])).toBe(0);
+	expect(turnHeldBack(views, ["a1"])).toBe(-100);
 });
 
 test("a tree jump prunes p1 from the pending list and marks p2 on the new path", () => {
