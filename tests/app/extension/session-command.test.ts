@@ -222,6 +222,92 @@ test("a manual off flip reports the same line as resolved global off", async () 
 	expect(manual.notified).toEqual(resolved.notified);
 });
 
+test("the same loaded global-off setting gives one warning regardless of its layer", async () => {
+	const directory = mkdtempSync(join(tmpdir(), "taiknr-command-layers-"));
+	try {
+		const agentConfigPath = join(directory, "agent.json");
+		const projectConfigPath = join(directory, "project.json");
+		const notices: Notified[][] = [];
+		for (const [agent, project] of [
+			['{"enabled":false}', "{}"],
+			["{}", '{"enabled":false}'],
+		]) {
+			writeFileSync(agentConfigPath, agent);
+			writeFileSync(projectConfigPath, project);
+			const { session, notified, ctx, run } = harness();
+			session.assign({ status: "ready", config: loadTaiknrConfig({ agentConfigPath, projectConfigPath }) });
+			Object.assign(ctx.sessionManager, {
+				getBranch: () => {
+					throw new Error("unexpected branch read");
+				},
+				getEntries: () => {
+					throw new Error("unexpected file read");
+				},
+			});
+			Object.assign(ctx, {
+				getContextUsage: () => {
+					throw new Error("unexpected usage read");
+				},
+			});
+			await run("session");
+			notices.push(notified);
+		}
+		expect(notices[0]).toEqual([
+			{
+				type: "warning",
+				message:
+					"taiknr is not active: enabled is false. Check the effective enabled setting in pi-taiknr.json and run /reload when idle.",
+			},
+		]);
+		expect(notices[1]).toEqual(notices[0]);
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+});
+
+test.each(["on", "off", "inspect"])("unsupported subcommand %s only reports usage", async (argument) => {
+	const { session, notified, run } = harness();
+	await run(argument);
+	expect(notified).toEqual([{ message: "Usage: /taiknr session", type: "info" }]);
+	expect(session.isActive()).toBe(true);
+});
+
+test.each(["listed", "pending", "failed"] as const)(
+	"a streaming %s session warns immediately without report reads",
+	async (kind) => {
+		const { session, notified, ctx, run } = harness();
+		const listed = { provider: "p", id: "listed" };
+		const active = { provider: "p", id: "active" };
+		session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, disabledModels: ["p/listed"] } });
+		if (kind === "failed") {
+			session.failActivation({
+				transition: "resume",
+				event: "turn_start",
+				selection: active,
+				cause: new Error("failed"),
+			});
+		} else {
+			session.select(listed, listed);
+		}
+		session.openTurn();
+		if (kind === "pending") session.select(active, active, listed);
+		const read = () => {
+			throw new Error("unexpected report read");
+		};
+		Object.assign(ctx.sessionManager, { getBranch: read, getEntries: read });
+		Object.assign(ctx, { getContextUsage: read });
+
+		const result = run("session");
+		expect(notified).toHaveLength(1);
+		expect(notified[0].type).toBe("warning");
+		expect(notified[0].message).toContain(
+			kind === "failed" ? "restore failed" : kind === "listed" ? "disabledModels" : "next turn",
+		);
+		await result;
+		expect(notified).toHaveLength(1);
+	},
+);
+
 test("a listed model produces one actionable status without report reads", async () => {
 	const { session, notified, ctx, run } = harness();
 	session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, disabledModels: ["p/model"] } });
@@ -436,6 +522,26 @@ test("the pending-archive line reads the pending items' own sizes, not this turn
 	await run("session");
 
 	expect(notified[0]?.message).toContain("tokens pending archive: 1480");
+});
+
+test("the complete nonzero session report is identical with publishing on or off", async () => {
+	const notifications: Notified[][] = [];
+	for (const jeffersonInstruments of [true, false]) {
+		const { session, conversation, notified, run } = harness({
+			branch: [assistantEntry("r1", 1)],
+			round: { heldBack: 1480 },
+		});
+		session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, jeffersonInstruments } });
+		conversation.update((state) => ({ ...state, round: { ...state.round, spendDollars: 0.25 } }));
+		await run("session");
+		notifications.push(notified);
+	}
+	expect(notifications[0]).toHaveLength(1);
+	expect(notifications[0][0].type).toBe("info");
+	expect(notifications[0][0].message).toContain("pi's total: $1.0000");
+	expect(notifications[0][0].message).toContain("taiknr's own spend: $0.2500");
+	expect(notifications[0][0].message).toContain("tokens held back over the conversation: 1480");
+	expect(notifications[1]).toEqual(notifications[0]);
 });
 
 test("a pi total that cannot be read answers with one warning naming it, and no report", async () => {
