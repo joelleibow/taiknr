@@ -137,6 +137,40 @@ test("a later activation refreshes the installed display without redeclaring", (
 	expect(fake.emitted.length).toBeGreaterThan(firstCount);
 });
 
+test("activation starts idle and refreshes changed figures without a second declaration", () => {
+	const fake = createFakePi();
+	const config = createSessionConfig();
+	config.assign({ status: "ready", config: DEFAULT_TAIKNR_CONFIG });
+	const activate = createJeffersonActivation({
+		config,
+		displays: createDisplayHolder(),
+		conversation: createConversationStateHolder(),
+		store: new InMemoryArchiveStore(),
+	});
+	const first = createContextStub({ cwd: ".", trusted: false, contextWindow: 200_000, tokens: 300 });
+	const second = createContextStub({ cwd: ".", trusted: false, contextWindow: 200_000, tokens: 700 });
+	activate(fake.pi, first);
+	const offset = fake.emitted.length;
+	activate(fake.pi, second);
+
+	const updates = (entries: typeof fake.emitted) =>
+		entries
+			.filter(({ channel }) => channel === "jefferson:update")
+			.map(({ data }) => data as { field: string; value: unknown });
+	const initial = updates(fake.emitted.slice(0, offset));
+	const refresh = updates(fake.emitted.slice(offset));
+	expect(initial.find(({ field }) => field === "contextTokens")?.value).toBe(300);
+	expect(refresh.find(({ field }) => field === "contextTokens")?.value).toBe(700);
+	for (const batch of [initial, refresh]) {
+		expect(batch.filter(({ field }) => field === "recallRunning" || field === "recallIds")).toEqual([
+			expect.objectContaining({ field: "recallRunning", value: false }),
+			expect.objectContaining({ field: "recallIds", value: 0 }),
+		]);
+	}
+	expect(fake.emitted.slice(offset).every(({ channel }) => channel === "jefferson:update")).toBe(true);
+	expect(fake.emitted.filter(({ channel }) => channel === "jefferson:registration")).toHaveLength(1);
+});
+
 test("the first activation declares once and installs before its first reading", () => {
 	const fake = createFakePi();
 	const config = createSessionConfig();

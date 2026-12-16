@@ -187,6 +187,40 @@ test("listed startup stays silent and first idle selection restores before one d
 	expect(reads).toContain(1);
 });
 
+test("first activation declares synchronously after restore and before display reads", async () => {
+	const fake = createFakePi();
+	const ctx = createContextStub({ cwd: workDirectory, trusted: false, model: { provider: "p", id: "active" } });
+	const readCounts: number[] = [];
+	const original = ctx.sessionManager.getBranch.bind(ctx.sessionManager);
+	vi.spyOn(ctx.sessionManager, "getBranch").mockImplementation(() => {
+		readCounts.push(fake.emitted.length);
+		return original();
+	});
+	taiknr(fake.pi);
+	const start = fake.registered.find(({ event }) => event === "session_start");
+	if (start === undefined) throw new Error("missing session_start handler");
+	const result = start.handler({ type: "session_start", reason: "startup" }, ctx);
+	expect(fake.emitted[0]?.channel).toBe("jefferson:registration");
+	expect(readCounts[0]).toBe(0);
+	expect(readCounts).toContain(1);
+	await result;
+});
+
+test("a failed first restore publishes neither declaration nor updates", () => {
+	const fake = createFakePi();
+	const ctx = createContextStub({ cwd: workDirectory, trusted: false, model: { provider: "p", id: "active" } });
+	const cause = new Error("branch read failed");
+	vi.spyOn(ctx.sessionManager, "getBranch").mockImplementation(() => {
+		throw cause;
+	});
+	taiknr(fake.pi);
+	const start = fake.registered.find(({ event }) => event === "session_start");
+	if (start === undefined) throw new Error("missing session_start handler");
+
+	expect(() => start.handler({ type: "session_start", reason: "startup" }, ctx)).toThrow("p/active");
+	expect(fake.emitted).toEqual([]);
+});
+
 test.each([
 	['{"enabled":false}', false],
 	['{"enabled":"invalid"}', true],
