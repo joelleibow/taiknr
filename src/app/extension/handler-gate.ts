@@ -11,7 +11,8 @@ type LooseOn = (event: string, handler: (eventArg: unknown, ctx: unknown) => unk
 export function createGatedPi(
 	pi: ExtensionAPI,
 	session: SessionConfig,
-	role: "ordinary" | "settled-producer" = "ordinary",
+	role: "ordinary" | "settled-producer" | "request-figures" = "ordinary",
+	permitsRequestFigures?: (context: object) => boolean,
 ): ExtensionAPI {
 	return new Proxy(pi, {
 		get(target, property, receiver) {
@@ -19,6 +20,11 @@ export function createGatedPi(
 			return (event: string, handler: (eventArg: unknown, ctx: unknown) => unknown) => {
 				const wrapper = (eventArg: unknown, ctx: unknown) => {
 					if (!session.isActive()) return undefined;
+					if (
+						role === "request-figures" &&
+						(ctx === null || typeof ctx !== "object" || permitsRequestFigures?.(ctx) !== true)
+					)
+						return undefined;
 					if (event === "agent_before_settle" && !session.permitsBeforeSettle()) return undefined;
 					if (event === "agent_settled") {
 						if (eventArg === null || typeof eventArg !== "object") return undefined;

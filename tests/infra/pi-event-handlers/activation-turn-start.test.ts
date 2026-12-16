@@ -17,7 +17,11 @@ test("a repeated turn index still activates a pending tool continuation", () => 
 	const next = { provider: "p", id: "next" };
 	const events: string[] = [];
 	registerActivationTurnStartHandler(fake.pi, {
-		activation: createSessionActivation(session, () => {}),
+		activation: createSessionActivation(
+			session,
+			() => {},
+			() => {},
+		),
 		conversation: createConversationStateHolder(),
 		store: new InMemoryArchiveStore(),
 		summary: createConversationSummaryState(),
@@ -45,7 +49,11 @@ test("turn opening reconciles a newly listed live selection before operations", 
 	session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, disabledModels: ["p/listed"] } });
 	const events: string[] = [];
 	registerActivationTurnStartHandler(fake.pi, {
-		activation: createSessionActivation(session, () => {}),
+		activation: createSessionActivation(
+			session,
+			() => {},
+			() => {},
+		),
 		conversation: createConversationStateHolder(),
 		store: new InMemoryArchiveStore(),
 		summary: createConversationSummaryState(),

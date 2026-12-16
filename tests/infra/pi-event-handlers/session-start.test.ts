@@ -82,7 +82,11 @@ function register(session: SessionConfig, store = new InMemoryArchiveStore()) {
 	const fake = createFakePi();
 	const conversation = createConversationStateHolder();
 	const summary = createConversationSummaryState();
-	const activation = createSessionActivation(session, () => {});
+	const activation = createSessionActivation(
+		session,
+		() => {},
+		() => {},
+	);
 	registerSessionStartHandler(fake.pi, {
 		store,
 		session,
@@ -91,6 +95,7 @@ function register(session: SessionConfig, store = new InMemoryArchiveStore()) {
 		activation,
 		initialize: () => {},
 		revoke: () => {},
+		beginSession: () => {},
 	});
 	return { fake, conversation, summary, activation };
 }
@@ -676,9 +681,14 @@ test("a pending item the live compaction marked carries the same mark when the s
 		session,
 		conversation,
 		summary: createConversationSummaryState(),
-		activation: createSessionActivation(session, () => {}),
+		activation: createSessionActivation(
+			session,
+			() => {},
+			() => {},
+		),
 		initialize: () => {},
 		revoke: () => {},
+		beginSession: () => {},
 	});
 	resumed.registered[0].handler(
 		{ type: "session_start", reason: "startup" },

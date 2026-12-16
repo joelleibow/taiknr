@@ -127,6 +127,143 @@ function chunkedRequest(count: number): ScoringRequest {
 const answerEveryChunk = (chunk: JevScoringChunk): Promise<Classification> =>
 	Promise.resolve({ stopReason: "stop", answers: answersFor(Object.keys(chunk.questions), 0.5) });
 
+test("an already-aborted caller signal causes no lookup, observer event or dispatch", async () => {
+	const controller = new AbortController();
+	controller.abort();
+	const { ctx, lookups, calls } = scorerContext({ classify: answerEveryChunk });
+	const recorded = observer();
+	const result = await createPiJevScorerAdapter(ctx, CONFIG, recorded.observer).score(REQUEST, controller.signal);
+
+	expect(result).toBeUndefined();
+	expect(lookups).toEqual([]);
+	expect(calls).toEqual([]);
+	expect(recorded.calls).toEqual([]);
+});
+
+test("an already-aborted Pi signal is captured once and causes no lookup or observer event", async () => {
+	const controller = new AbortController();
+	controller.abort();
+	const { ctx, lookups, calls } = scorerContext({ classify: answerEveryChunk });
+	let reads = 0;
+	Object.defineProperty(ctx, "signal", {
+		get: () => {
+			reads++;
+			return controller.signal;
+		},
+	});
+	const recorded = observer();
+	const result = await createPiJevScorerAdapter(ctx, CONFIG, recorded.observer).score(REQUEST);
+
+	expect(result).toBeUndefined();
+	expect(reads).toBe(1);
+	expect(lookups).toEqual([]);
+	expect(calls).toEqual([]);
+	expect(recorded.calls).toEqual([]);
+});
+
+test("a rejected worker aborts and drains all started siblings before one accounting end", async () => {
+	const request = chunkedRequest(10);
+	const failure = new Error("worker rejected");
+	let rejectFirst: ((error: Error) => void) | undefined;
+	const siblings: ((result: Classification) => void)[] = [];
+	const { ctx, calls } = scorerContext({
+		classify: (_chunk, _options) => {
+			if (rejectFirst === undefined)
+				return new Promise((_resolve, reject) => {
+					rejectFirst = reject;
+				});
+			return new Promise((resolve) => {
+				siblings.push(resolve);
+			});
+		},
+	});
+	const recorded = observer();
+	const scoring = createPiJevScorerAdapter(ctx, CONFIG, recorded.observer).score(request);
+	const settled = scoring.then(
+		() => undefined,
+		(error: unknown) => error,
+	);
+	expect(calls).toHaveLength(8);
+	rejectFirst?.(failure);
+	await Promise.resolve();
+	await Promise.resolve();
+	await Promise.resolve();
+	await Promise.resolve();
+
+	expect(calls[1].options.signal?.aborted).toBe(true);
+	expect(calls).toHaveLength(8);
+	expect(recorded.calls).toEqual(["started 10"]);
+	for (const resolve of siblings) resolve({ stopReason: "aborted", answers: {} });
+	expect(await settled).toBe(failure);
+	expect(recorded.calls).toEqual(["started 10", "ended 0"]);
+	expect(recorded.ends).toHaveLength(1);
+});
+
+test("external cancellation wins over a rejected worker after siblings drain", async () => {
+	const caller = new AbortController();
+	let rejectFirst: ((error: Error) => void) | undefined;
+	let resolveSibling: ((result: Classification) => void) | undefined;
+	const { ctx } = scorerContext({
+		classify: () => {
+			if (rejectFirst === undefined)
+				return new Promise((_resolve, reject) => {
+					rejectFirst = reject;
+				});
+			return new Promise((resolve) => {
+				resolveSibling = resolve;
+			});
+		},
+	});
+	const recorded = observer();
+	const scoring = createPiJevScorerAdapter(ctx, CONFIG, recorded.observer).score(chunkedRequest(2), caller.signal);
+	rejectFirst?.(new Error("worker rejected"));
+	caller.abort();
+	resolveSibling?.({ stopReason: "aborted", answers: {} });
+
+	const result: unknown = await scoring.catch((error: unknown) => error);
+	expect(result).toBeUndefined();
+	expect(recorded.calls).toEqual(["started 2", "ended 0"]);
+});
+
+test("caller cancellation reaches a dispatched chunk and stops undispatched work", async () => {
+	const caller = new AbortController();
+	let forwarded = false;
+	const { ctx, calls } = scorerContext({
+		classify: async (_chunk, options) => {
+			caller.abort();
+			forwarded = options.signal?.aborted === true;
+			return { stopReason: forwarded ? "aborted" : "stop", answers: {} };
+		},
+	});
+	const recorded = observer();
+	const result = await createPiJevScorerAdapter(ctx, CONFIG, recorded.observer).score(chunkedRequest(2), caller.signal);
+
+	expect(result).toBeUndefined();
+	expect(calls).toHaveLength(1);
+	expect(forwarded).toBe(true);
+	expect(calls[0].options.signal?.aborted).toBe(true);
+	expect(recorded.calls).toEqual(["started 2", "ended 0"]);
+});
+
+test("a sibling rejecting on abort cannot replace the original classifier failure", async () => {
+	let index = 0;
+	const { ctx, calls } = scorerContext({
+		classify: async (_chunk, options) => {
+			index++;
+			if (index === 1) return { stopReason: "error", errorMessage: "primary failure", answers: {} };
+			return new Promise((_resolve, reject) => {
+				options.signal?.addEventListener("abort", () => reject(new Error("secondary abort")), { once: true });
+			});
+		},
+	});
+	const recorded = observer();
+	const result = await rejectionOf(createPiJevScorerAdapter(ctx, CONFIG, recorded.observer).score(chunkedRequest(2)));
+
+	expect(calls).toHaveLength(2);
+	expect(result).toBe(notice("primary failure", "defaultDecisionModelProvider"));
+	expect(recorded.calls).toEqual(["started 2", "ended 0"]);
+});
+
 test("the task text and each item's stub and excerpt reach the wire, and nothing else", async () => {
 	const { ctx, calls } = scorerContext({ classify: answerEveryChunk });
 

@@ -133,6 +133,16 @@ function keptPending(items: ArchivedItem[], pruned: ReadonlySet<string>): Archiv
 	return items.filter((item) => !pruned.has(item.id));
 }
 
+export function resetTransientRequest(state: ConversationState): ConversationState {
+	return {
+		...state,
+		requestRecalledIds: [],
+		requestThinkingLevel: emptyState().requestThinkingLevel,
+		estimatedTokens: undefined,
+		estimateMiss: undefined,
+	};
+}
+
 /** A round's opening key opens a round when it differs from the key already held. */
 export function openRound(state: ConversationState, openingKey: string): ConversationState {
 	if (state.openingKey === openingKey) return state;
@@ -265,7 +275,7 @@ export function restored(state: ConversationState, parts: RestoredParts): Conver
 	}
 	if (parts.kind === "resume") {
 		return {
-			...state,
+			...resetTransientRequest(state),
 			marks: parts.marks,
 			pendingItems: keptPending(state.pendingItems, parts.pruned),
 			sigma: parts.sigma,
@@ -275,10 +285,6 @@ export function restored(state: ConversationState, parts: RestoredParts): Conver
 				parts.continued ? state.recalledTurns : (parts.path?.recalledTurns ?? {}),
 				parts.heldIds,
 			),
-			requestRecalledIds: [],
-			requestThinkingLevel: emptyState().requestThinkingLevel,
-			estimatedTokens: undefined,
-			estimateMiss: undefined,
 			roundRecalledIds:
 				parts.continued && parts.openingKey !== undefined && parts.openingKey === state.openingKey
 					? state.roundRecalledIds

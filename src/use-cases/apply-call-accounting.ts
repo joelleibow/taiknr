@@ -43,23 +43,28 @@ export function createMetrics(deps: {
 	conversation: ConversationStateHolder;
 	indicator: (running: boolean, ids: number) => void;
 	invalidFact: FailureNotifier;
+	authorized: () => boolean;
 }): Metrics {
+	let ended = false;
 	return {
 		started(totalIds: number): void {
-			deps.indicator(true, totalIds);
+			if (deps.authorized()) deps.indicator(true, totalIds);
 		},
 		ended(payload: ScoringEnd): void {
+			if (ended) return;
+			ended = true;
 			const refused = refusedScoringEnd(payload);
 			// The indicator says the scoring stopped before the accrual moves, so a reader between the two
 			// sees the scoring's own count rather than the end's.
-			deps.indicator(false, 0);
+			if (deps.authorized()) deps.indicator(false, 0);
 			if (refused !== undefined) {
-				deps.invalidFact.notifyOnce(refusal(refused));
+				if (deps.authorized()) deps.invalidFact.notifyOnce(refusal(refused));
 				return;
 			}
 			deps.conversation.update((state) => applyCallAccounting(state, { kind: "end", end: payload }));
 		},
 		requestFacts(facts: RequestFacts): void {
+			if (!deps.authorized()) return;
 			const refused = refusedRequestFacts(facts);
 			if (refused !== undefined) {
 				deps.invalidFact.notifyOnce(refusal(refused));

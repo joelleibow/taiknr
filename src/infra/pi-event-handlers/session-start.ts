@@ -29,6 +29,7 @@ export function registerSessionStartHandler(
 		activation: ReturnType<typeof createSessionActivation>;
 		initialize(ctx: ExtensionContext): void;
 		revoke(): void;
+		beginSession(): void;
 	},
 ): void {
 	pi.on("session_start", (_event, ctx) => {
@@ -51,6 +52,7 @@ export function registerSessionStartHandler(
 			revoke: deps.revoke,
 		};
 		deps.activation.freshStart(actions);
+		deps.beginSession();
 		const agentConfigPath = resolve(getAgentDir(), CONFIG_FILE_NAME);
 		const projectConfigPath = ctx.isProjectTrusted() ? resolve(ctx.cwd, CONFIG_DIR_NAME, CONFIG_FILE_NAME) : undefined;
 

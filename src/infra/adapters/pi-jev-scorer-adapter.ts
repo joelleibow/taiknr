@@ -43,7 +43,9 @@ export function createPiJevScorerAdapter(
 ): RelevanceScorer {
 	const estimator = createPiSizeEstimatorAdapter();
 	return {
-		async score(request, _signal?: AbortSignal): Promise<RelevanceScore[] | undefined> {
+		async score(request, callerSignal?: AbortSignal): Promise<RelevanceScore[] | undefined> {
+			const piSignal = ctx.signal;
+			if (callerSignal?.aborted === true || piSignal?.aborted === true) return undefined;
 			// The catalog lookup is the one place the configured pair is resolved: no other model is asked.
 			const model = ctx.modelRegistry.findOfType(
 				"classifier",
@@ -60,13 +62,18 @@ export function createPiJevScorerAdapter(
 			const ids = request.items.map(({ id }) => id);
 			const started = Date.now();
 			const controller = new AbortController();
-			const signal = ctx.signal === undefined ? controller.signal : AbortSignal.any([ctx.signal, controller.signal]);
-			const cancelled = () => ctx.signal?.aborted === true;
+			const signal = AbortSignal.any([
+				controller.signal,
+				...(piSignal === undefined ? [] : [piSignal]),
+				...(callerSignal === undefined ? [] : [callerSignal]),
+			]);
+			const cancelled = () => piSignal?.aborted === true || callerSignal?.aborted === true;
 			const probabilities = new Map<string, number>();
 			let spend = 0;
 			let unpricedCalls = 0;
 			const unreportedCalls: UnreportedCall[] = [];
 			let failure: string | undefined;
+			let thrown: { cause: unknown } | undefined;
 
 			observer?.started(ids.length);
 
@@ -123,10 +130,16 @@ export function createPiJevScorerAdapter(
 
 			let next = 0;
 			const worker = async (): Promise<void> => {
-				while (failure === undefined && !cancelled() && next < chunks.length) {
+				while (failure === undefined && thrown === undefined && !cancelled() && next < chunks.length) {
 					const chunk = chunks[next];
 					next += 1;
-					await runChunk(chunk);
+					try {
+						await runChunk(chunk);
+					} catch (cause) {
+						if (failure === undefined) thrown ??= { cause };
+						controller.abort();
+						return;
+					}
 				}
 			};
 			try {
@@ -138,6 +151,7 @@ export function createPiJevScorerAdapter(
 
 			// A caller's cancel wins: nothing recalled, no notice, and no partial merge.
 			if (cancelled()) return undefined;
+			if (thrown !== undefined) throw thrown.cause;
 			if (failure !== undefined) throw new Error(failure);
 
 			return ids.flatMap((id) => {

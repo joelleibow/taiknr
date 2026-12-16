@@ -10,7 +10,11 @@ test("leaving a listed model while idle restores before opening admission and in
 	const listed = { provider: "p", id: "listed" };
 	const next = { provider: "p", id: "next" };
 	const events: string[] = [];
-	const activation = createSessionActivation(session, () => {});
+	const activation = createSessionActivation(
+		session,
+		() => {},
+		() => {},
+	);
 	const actions = {
 		readLeafId: () => "leaf",
 		restore: (kind: "first" | "resume") => {
@@ -36,7 +40,11 @@ test("an unlisted selection during a turn waits until the next opening to restor
 	const listed = { provider: "p", id: "listed" };
 	const next = { provider: "p", id: "next" };
 	const events: string[] = [];
-	const activation = createSessionActivation(session, () => {});
+	const activation = createSessionActivation(
+		session,
+		() => {},
+		() => {},
+	);
 	const actions = {
 		readLeafId: () => "leaf",
 		restore: (kind: "first" | "resume") => {
@@ -68,7 +76,11 @@ test("relisting while waiting cancels the pending activation without restoration
 	const listed = { provider: "p", id: "listed" };
 	const next = { provider: "p", id: "next" };
 	const events: string[] = [];
-	const activation = createSessionActivation(session, () => {});
+	const activation = createSessionActivation(
+		session,
+		() => {},
+		() => {},
+	);
 	const actions = {
 		readLeafId: () => "leaf",
 		restore: () => {
@@ -97,7 +109,11 @@ test("pending activation commits its turn admission before display initializatio
 	const session = createSessionConfig();
 	session.freshStart();
 	session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, disabledModels: ["p/listed"] } });
-	const activation = createSessionActivation(session, () => {});
+	const activation = createSessionActivation(
+		session,
+		() => {},
+		() => {},
+	);
 	const listed = { provider: "p", id: "listed" };
 	const active = { provider: "p", id: "active" };
 	const admitted: boolean[] = [];
@@ -123,7 +139,11 @@ test("turn opening admits before display when live selection changed without a p
 	const session = createSessionConfig();
 	session.freshStart();
 	session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, disabledModels: ["p/listed"] } });
-	const activation = createSessionActivation(session, () => {});
+	const activation = createSessionActivation(
+		session,
+		() => {},
+		() => {},
+	);
 	const listed = { provider: "p", id: "listed" };
 	const active = { provider: "p", id: "active" };
 	const admitted: boolean[] = [];
@@ -147,7 +167,11 @@ test("a first successful restore resets session buffers before opening and publi
 	session.freshStart();
 	session.assign({ status: "ready", config: DEFAULT_TAIKNR_CONFIG });
 	const events: string[] = [];
-	const activation = createSessionActivation(session, () => events.push(`reset:${session.isActive()}`));
+	const activation = createSessionActivation(
+		session,
+		() => events.push(`reset:${session.isActive()}`),
+		() => {},
+	);
 	activation.start(undefined, {
 		readLeafId: () => undefined,
 		restore: () => {
@@ -167,7 +191,11 @@ test("a failed first restore leaves session buffers untouched", () => {
 	session.freshStart();
 	session.assign({ status: "ready", config: DEFAULT_TAIKNR_CONFIG });
 	const events: string[] = [];
-	const activation = createSessionActivation(session, () => events.push("reset"));
+	const activation = createSessionActivation(
+		session,
+		() => events.push("reset"),
+		() => {},
+	);
 	const actions = {
 		readLeafId: () => undefined,
 		restore: () => {
@@ -182,13 +210,82 @@ test("a failed first restore leaves session buffers untouched", () => {
 	expect(events).toEqual([]);
 });
 
+test("revoking running scoring finishes its indicator once before a late completion", () => {
+	const session = createSessionConfig();
+	session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, disabledModels: ["p/listed"] } });
+	const events: { running: boolean; ids: number }[] = [];
+	const activation = createSessionActivation(
+		session,
+		() => {},
+		(running, ids) => events.push({ running, ids }),
+	);
+	const lease = session.captureActivation();
+	if (lease === undefined) throw new Error("expected active lease");
+	const indicator = activation.scoringIndicator(lease);
+	indicator(true, 5);
+	const listed = { provider: "p", id: "listed" };
+	activation.select(listed, listed, undefined, {
+		readLeafId: () => undefined,
+		restore: () => {},
+		initialize: () => {},
+		revoke: () => {},
+	});
+	expect(events).toEqual([
+		{ running: true, ids: 5 },
+		{ running: false, ids: 0 },
+	]);
+	indicator(false, 0);
+
+	expect(events).toEqual([
+		{ running: true, ids: 5 },
+		{ running: false, ids: 0 },
+	]);
+});
+
+test("a late old scoring cannot clear a running successor", () => {
+	const session = createSessionConfig();
+	session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, disabledModels: ["p/listed"] } });
+	const events: { running: boolean; ids: number }[] = [];
+	const activation = createSessionActivation(
+		session,
+		() => {},
+		(running, ids) => events.push({ running, ids }),
+	);
+	const previous = session.captureActivation();
+	if (previous === undefined) throw new Error("expected active lease");
+	const oldIndicator = activation.scoringIndicator(previous);
+	const actions = { readLeafId: () => undefined, restore: () => {}, initialize: () => {}, revoke: () => {} };
+	oldIndicator(true, 5);
+	const listed = { provider: "p", id: "listed" };
+	const active = { provider: "p", id: "active" };
+	activation.select(listed, listed, undefined, actions);
+	activation.select(active, active, listed, actions);
+	const current = session.captureActivation();
+	if (current === undefined) throw new Error("expected successor lease");
+	const newIndicator = activation.scoringIndicator(current);
+	newIndicator(true, 2);
+	oldIndicator(false, 0);
+
+	expect(events).toEqual([
+		{ running: true, ids: 5 },
+		{ running: false, ids: 0 },
+		{ running: true, ids: 2 },
+	]);
+	newIndicator(false, 0);
+	expect(events.at(-1)).toEqual({ running: false, ids: 0 });
+});
+
 test("a failed selection restore latches the cause and refuses later retries", () => {
 	const session = createSessionConfig();
 	session.freshStart();
 	session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, disabledModels: ["p/listed"] } });
 	const listed = { provider: "p", id: "listed" };
 	const next = { provider: "p", id: "next" };
-	const activation = createSessionActivation(session, () => {});
+	const activation = createSessionActivation(
+		session,
+		() => {},
+		() => {},
+	);
 	const cause = new Error("branch failed");
 	let attempts = 0;
 	const actions = {
@@ -232,7 +329,11 @@ test("a publication failure after restore does not latch a restore failure", () 
 	session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, disabledModels: ["p/listed"] } });
 	const listed = { provider: "p", id: "listed" };
 	const next = { provider: "p", id: "next" };
-	const activation = createSessionActivation(session, () => {});
+	const activation = createSessionActivation(
+		session,
+		() => {},
+		() => {},
+	);
 	const error = new Error("display read failed");
 	const actions = {
 		readLeafId: () => undefined,
@@ -255,7 +356,11 @@ test("a stale selection performs no host read, revocation or restore", () => {
 	const active = { provider: "p", id: "active" };
 	const listed = { provider: "p", id: "listed" };
 	session.select(active, active);
-	const activation = createSessionActivation(session, () => {});
+	const activation = createSessionActivation(
+		session,
+		() => {},
+		() => {},
+	);
 	const events: string[] = [];
 	activation.select(listed, active, undefined, {
 		readLeafId: () => {
@@ -282,7 +387,11 @@ test("a startup restore error identifies the startup event and stays latched", (
 	const session = createSessionConfig();
 	session.freshStart();
 	session.assign({ status: "ready", config: DEFAULT_TAIKNR_CONFIG });
-	const activation = createSessionActivation(session, () => {});
+	const activation = createSessionActivation(
+		session,
+		() => {},
+		() => {},
+	);
 	const next = { provider: "p", id: "next" };
 	const cause = new Error("read failed");
 	const actions = {
@@ -307,7 +416,11 @@ test("a fresh start closes prior admission and cancels the prior owner", () => {
 	const session = createSessionConfig();
 	session.assign({ status: "ready", config: DEFAULT_TAIKNR_CONFIG });
 	const owner = session.captureActivation();
-	const activation = createSessionActivation(session, () => {});
+	const activation = createSessionActivation(
+		session,
+		() => {},
+		() => {},
+	);
 	const observations: boolean[] = [];
 	activation.freshStart({
 		readLeafId: () => undefined,
@@ -325,7 +438,11 @@ test("selecting a listed model closes admission before shared cleanup", () => {
 	const session = createSessionConfig();
 	session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, disabledModels: ["p/listed"] } });
 	const old = session.captureActivation();
-	const activation = createSessionActivation(session, () => {});
+	const activation = createSessionActivation(
+		session,
+		() => {},
+		() => {},
+	);
 	const listed = { provider: "p", id: "listed" };
 	const observations: boolean[] = [];
 

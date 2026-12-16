@@ -1,6 +1,42 @@
 import { expect, test } from "vitest";
+import { createConversationStateHolder } from "../../../src/app/extension/conversation-state-holder.js";
+import { createDisplayHolder } from "../../../src/app/extension/display-holder.js";
+import { createGatedPi } from "../../../src/app/extension/handler-gate.js";
+import { createSessionActivation } from "../../../src/app/extension/session-activation.js";
+import { createSessionConfig } from "../../../src/config/session-config.js";
+import { DEFAULT_TAIKNR_CONFIG } from "../../../src/config/taiknr-config.js";
+import { InMemoryArchiveStore } from "../../../src/infra/adapters/pi-archive-adapter.js";
 import { registerFiguresRequestHandler } from "../../../src/infra/pi-event-handlers/figures-request.js";
+import { createContextStub, createFakePi } from "../../support/fake-pi.js";
 import { branchWithResponse, figuresHarness } from "../../support/figures-harness.js";
+
+test("a request figure waits for its own authorized completion", () => {
+	const fake = createFakePi();
+	const session = createSessionConfig();
+	session.assign({ status: "ready", config: DEFAULT_TAIKNR_CONFIG });
+	const activation = createSessionActivation(
+		session,
+		() => {},
+		() => {},
+	);
+	const owner = session.captureActivation();
+	if (owner === undefined) throw new Error("expected active owner");
+	const displays = createDisplayHolder();
+	const figures: unknown[] = [];
+	displays.install({ pushFigures: (value) => figures.push(value), pushIndicator: () => {} });
+	registerFiguresRequestHandler(createGatedPi(fake.pi, session, "request-figures", activation.permitsRequestFigures), {
+		displays,
+		conversation: createConversationStateHolder(),
+		store: new InMemoryArchiveStore(),
+	});
+	const ctx = createContextStub({ cwd: ".", trusted: false });
+	const request = activation.admitRequest(ctx, owner);
+	fake.registered[0].handler({}, ctx);
+	expect(figures).toEqual([]);
+	request.complete();
+	fake.registered[0].handler({}, ctx);
+	expect(figures).toHaveLength(1);
+});
 
 test("with no display installed the reading is never evaluated and nothing is pushed", () => {
 	const { pushed, fire } = figuresHarness(registerFiguresRequestHandler, { hostReadsThrow: true });

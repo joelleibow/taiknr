@@ -11,7 +11,13 @@ test("agent end repairs a missing turn end without consuming pending activation"
 	session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, disabledModels: ["p/listed"] } });
 	const listed = { provider: "p", id: "listed" };
 	const next = { provider: "p", id: "next" };
-	registerActivationAgentEndHandler(fake.pi, { activation: createSessionActivation(session, () => {}) });
+	registerActivationAgentEndHandler(fake.pi, {
+		activation: createSessionActivation(
+			session,
+			() => {},
+			() => {},
+		),
+	});
 	expect(fake.registered.map(({ event }) => event)).toEqual(["agent_end"]);
 	session.select(listed, listed);
 	session.openTurn();

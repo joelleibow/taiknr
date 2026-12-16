@@ -157,7 +157,7 @@ function drive() {
 		}
 	};
 
-	return { fake, summarizer, signals, requests, classify, dispatch, branch, assistantId, order };
+	return { fake, summarizer, signals, requests, classify, dispatch, branch, assistantId, order, ctx };
 }
 
 test("listed startup stays silent and first idle selection restores before one display installation", () => {
@@ -287,6 +287,321 @@ test("an older suspended settled delivery cannot write after a newer delivery cl
 	await olderDelivery;
 
 	expect(fake.appended.filter(({ customType }) => customType === TAIKNR_ROUND_RECORD_TYPE)).toHaveLength(1);
+});
+
+test("switching while no scoring runs leaves the display unchanged", async () => {
+	writeFileSync(join(agentDirectory, CONFIG_FILE_NAME), JSON.stringify({ disabledModels: ["p/listed"] }));
+	const { fake, ctx, dispatch } = drive();
+	const active = { provider: "p", id: "active" };
+	const listed = { provider: "p", id: "listed" };
+	let live = active;
+	Object.defineProperty(ctx, "model", { get: () => live });
+	await dispatch("session_start", { type: "session_start", reason: "startup" });
+	const before = fake.emitted.length;
+	live = listed;
+	await dispatch("model_select", { type: "model_select", model: listed, previousModel: active, source: "set" });
+
+	expect(fake.emitted.slice(before)).toEqual([]);
+});
+
+test("switching to a listed model immediately clears only a running scoring indicator", async () => {
+	writeFileSync(
+		join(agentDirectory, CONFIG_FILE_NAME),
+		JSON.stringify({
+			decisionThreshold: 0,
+			defaultDecisionModelProvider: "test-provider",
+			defaultDecisionModel: "test-model",
+			disabledModels: ["p/listed"],
+		}),
+	);
+	const { fake, classify, ctx, dispatch } = drive();
+	const active = { provider: "p", id: "active" };
+	const listed = { provider: "p", id: "listed" };
+	let live = active;
+	Object.defineProperty(ctx, "model", { get: () => live });
+	let resolveAnswer: ((value: ReturnType<typeof answered>) => void) | undefined;
+	let markStarted: (() => void) | undefined;
+	let question: unknown;
+	const started = new Promise<void>((resolve) => {
+		markStarted = resolve;
+	});
+	classify.mockImplementation((_model, request) => {
+		question = request;
+		markStarted?.();
+		return new Promise((resolve) => {
+			resolveAnswer = resolve;
+		});
+	});
+	await dispatch("session_start", { type: "session_start", reason: "startup" });
+	await dispatch("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 0 });
+	const inFlight = dispatch("context_with_system", { type: "context_with_system", messages: [prompt("why?")] });
+	await started;
+	const before = fake.emitted.length;
+	live = listed;
+	await dispatch("model_select", { type: "model_select", model: listed, previousModel: active, source: "set" });
+	const switchUpdates = fake.emitted.slice(before).map(({ channel, data }) => ({
+		channel,
+		field: (data as { field?: string }).field,
+		value: (data as { value?: unknown }).value,
+	}));
+	expect(switchUpdates).toEqual([
+		{ channel: "jefferson:update", field: "recallRunning", value: false },
+		{ channel: "jefferson:update", field: "recallIds", value: 0 },
+	]);
+	resolveAnswer?.(answered(question));
+	await inFlight;
+	expect(fake.emitted.slice(before)).toHaveLength(2);
+});
+
+test("a late old scoring cannot clear a successor or publish its request figures", async () => {
+	writeFileSync(
+		join(agentDirectory, CONFIG_FILE_NAME),
+		JSON.stringify({
+			decisionThreshold: 0,
+			defaultDecisionModelProvider: "test-provider",
+			defaultDecisionModel: "test-model",
+			disabledModels: ["p/listed"],
+		}),
+	);
+	const { fake, classify, ctx, branch, dispatch } = drive();
+	const active = { provider: "p", id: "active" };
+	const listed = { provider: "p", id: "listed" };
+	let live = active;
+	Object.defineProperty(ctx, "model", { get: () => live });
+	const nextContext = createContextStub({
+		cwd: workDirectory,
+		trusted: false,
+		branch,
+		contextWindow: 200_000,
+		modelRegistry: ctx.modelRegistry,
+		model: active,
+	});
+	const pending: { request: unknown; resolve: (value: ReturnType<typeof answered>) => void }[] = [];
+	let firstStarted: (() => void) | undefined;
+	let secondStarted: (() => void) | undefined;
+	const first = new Promise<void>((resolve) => {
+		firstStarted = resolve;
+	});
+	const second = new Promise<void>((resolve) => {
+		secondStarted = resolve;
+	});
+	classify.mockImplementation(
+		(_model, request) =>
+			new Promise((resolve) => {
+				pending.push({ request, resolve });
+				if (pending.length === 1) firstStarted?.();
+				if (pending.length === 2) secondStarted?.();
+			}),
+	);
+	const dispatchContext = async (context: typeof ctx, text: string) => {
+		for (const registration of fake.registered.filter(({ event }) => event === "context_with_system")) {
+			await registration.handler({ type: "context_with_system", messages: [prompt(text)] }, context);
+		}
+	};
+	await dispatch("session_start", { type: "session_start", reason: "startup" });
+	await dispatch("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 0 });
+	const oldRequest = dispatchContext(ctx, "old question");
+	await first;
+	live = listed;
+	await dispatch("model_select", { type: "model_select", model: listed, previousModel: active, source: "set" });
+	live = active;
+	await dispatch("model_select", { type: "model_select", model: active, previousModel: listed, source: "set" });
+	await dispatch("agent_end", { type: "agent_end", messages: [] });
+	await dispatch("turn_start", { type: "turn_start", turnIndex: 1, timestamp: 1 });
+	const newRequest = dispatchContext(nextContext, "new question");
+	await second;
+	const beforeLate = fake.emitted.length;
+	pending[0].resolve(answered(pending[0].request));
+	await oldRequest;
+
+	expect(fake.emitted.slice(beforeLate)).toEqual([]);
+	pending[1].resolve(answered(pending[1].request));
+	await newRequest;
+});
+
+test("an authorized empty request can publish its request figures", async () => {
+	const { fake, dispatch } = drive();
+	await dispatch("session_start", { type: "session_start", reason: "startup" });
+	const before = fake.emitted.length;
+	await dispatch("context_with_system", { type: "context_with_system", messages: [] });
+
+	expect(fake.emitted.slice(before).filter(({ channel }) => channel === "jefferson:update")).toHaveLength(17);
+});
+
+test("a zero-budget authorized request can still publish its request figures", async () => {
+	const { fake, ctx, classify, dispatch } = drive();
+	Object.assign(ctx, { getContextUsage: () => ({ tokens: 0, contextWindow: 1, percent: 0 }) });
+	await dispatch("session_start", { type: "session_start", reason: "startup" });
+	const before = fake.emitted.length;
+	await dispatch("context_with_system", { type: "context_with_system", messages: [prompt("why?")] });
+
+	expect(classify).not.toHaveBeenCalled();
+	expect(fake.emitted.slice(before).filter(({ channel }) => channel === "jefferson:update")).toHaveLength(17);
+});
+
+test("revoking scoring with publishing off performs no display reads or emits", async () => {
+	writeFileSync(
+		join(agentDirectory, CONFIG_FILE_NAME),
+		JSON.stringify({
+			decisionThreshold: 0,
+			defaultDecisionModelProvider: "test-provider",
+			defaultDecisionModel: "test-model",
+			disabledModels: ["p/listed"],
+			jeffersonInstruments: false,
+		}),
+	);
+	const { fake, classify, ctx, dispatch } = drive();
+	const active = { provider: "p", id: "active" };
+	const listed = { provider: "p", id: "listed" };
+	let live = active;
+	Object.defineProperty(ctx, "model", { get: () => live });
+	const branch = vi.spyOn(ctx.sessionManager, "getBranch");
+	let resolveAnswer: ((value: ReturnType<typeof answered>) => void) | undefined;
+	let markStarted: (() => void) | undefined;
+	let question: unknown;
+	const started = new Promise<void>((resolve) => {
+		markStarted = resolve;
+	});
+	classify.mockImplementation((_model, request) => {
+		question = request;
+		markStarted?.();
+		return new Promise((resolve) => {
+			resolveAnswer = resolve;
+		});
+	});
+	await dispatch("session_start", { type: "session_start", reason: "startup" });
+	await dispatch("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 0 });
+	const pending = dispatch("context_with_system", { type: "context_with_system", messages: [prompt("why?")] });
+	await started;
+	const reads = branch.mock.calls.length;
+	live = listed;
+	await dispatch("model_select", { type: "model_select", model: listed, previousModel: active, source: "set" });
+	expect(branch).toHaveBeenCalledTimes(reads);
+	expect(fake.emitted).toEqual([]);
+	resolveAnswer?.(answered(question));
+	await pending;
+	expect(fake.emitted).toEqual([]);
+});
+
+test("a matching carrier is not reused after a listed gap", async () => {
+	writeFileSync(
+		join(agentDirectory, CONFIG_FILE_NAME),
+		JSON.stringify({
+			decisionThreshold: 0,
+			defaultDecisionModelProvider: "test-provider",
+			defaultDecisionModel: "test-model",
+			disabledModels: ["p/listed"],
+		}),
+	);
+	const { fake, ctx, dispatch } = drive();
+	const active = {
+		provider: "anthropic",
+		id: "claude-haiku-4-5",
+		api: "anthropic-messages",
+		baseUrl: "https://api.anthropic.com",
+	};
+	const listed = { provider: "p", id: "listed" };
+	let live: { provider: string; id: string; api?: string; baseUrl?: string } = active;
+	Object.defineProperty(ctx, "model", { get: () => live });
+	await dispatch("session_start", { type: "session_start", reason: "startup" });
+	const contextHandlers = fake.registered.filter(({ event }) => event === "context_with_system");
+	const request = { type: "context_with_system", messages: [prompt("why?")] };
+	await contextHandlers[0].handler(request, ctx);
+	const recalled = (await contextHandlers[1].handler(request, ctx)) as { messages: Messages };
+	const user = recalled.messages[0];
+	if (user.role !== "user" || !Array.isArray(user.content)) throw new Error("expected a recalled user message");
+	const last = user.content.at(-1);
+	if (last?.type !== "text") throw new Error("expected a recall block");
+	const marker = { type: "ephemeral", ttl: "1h" };
+	const text = (value: string, marked = false) => ({
+		type: "text",
+		text: value,
+		...(marked ? { cache_control: marker } : {}),
+	});
+	const base = {
+		model: active.id,
+		max_tokens: 32_000,
+		system: [text("identity", true), text("rules")],
+		tools: [{ name: "bash", description: "bash", input_schema: { type: "object" } }],
+	};
+	const beforeProvider = fake.registered.find(({ event }) => event === "before_provider_request");
+	if (beforeProvider === undefined) throw new Error("missing payload handler");
+	const first = beforeProvider.handler(
+		{
+			type: "before_provider_request",
+			payload: { ...base, messages: [{ role: "user", content: [text("why?"), text(last.text, true)] }] },
+		},
+		ctx,
+	);
+	expect(first).toBeDefined();
+	await dispatch("message_end", {
+		type: "message_end",
+		message: {
+			role: "assistant",
+			stopReason: "stop",
+			usage: {
+				input: 70,
+				output: 5,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 75,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+		},
+	});
+	live = listed;
+	await dispatch("model_select", { type: "model_select", model: listed, previousModel: active, source: "set" });
+	live = active;
+	await dispatch("model_select", { type: "model_select", model: active, previousModel: listed, source: "set" });
+	const handoff = {
+		...base,
+		messages: [
+			{ role: "user", content: [text("why?")] },
+			{ role: "assistant", content: [text("reply")] },
+			{ role: "user", content: [text("next", true)] },
+		],
+	};
+
+	expect(beforeProvider.handler({ type: "before_provider_request", payload: handoff }, ctx)).toBeUndefined();
+});
+
+test("late scoring accounting remains with its originating session after a fresh start", async () => {
+	writeFileSync(
+		join(agentDirectory, CONFIG_FILE_NAME),
+		JSON.stringify({
+			decisionThreshold: 0,
+			defaultDecisionModelProvider: "test-provider",
+			defaultDecisionModel: "test-model",
+		}),
+	);
+	const { fake, classify, dispatch } = drive();
+	let resolveAnswer: ((value: ReturnType<typeof answered>) => void) | undefined;
+	let markStarted: (() => void) | undefined;
+	let question: unknown;
+	const started = new Promise<void>((resolve) => {
+		markStarted = resolve;
+	});
+	classify.mockImplementation((_model, request) => {
+		question = request;
+		markStarted?.();
+		return new Promise((resolve) => {
+			resolveAnswer = resolve;
+		});
+	});
+	await dispatch("session_start", { type: "session_start", reason: "startup" });
+	await dispatch("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 0 });
+	const inFlight = dispatch("context_with_system", { type: "context_with_system", messages: [prompt("why?")] });
+	await started;
+	await dispatch("session_start", { type: "session_start", reason: "reload" });
+	resolveAnswer?.(answered(question));
+	await inFlight;
+	await dispatch("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 1 });
+	await dispatch("agent_end", { type: "agent_end", messages: [] });
+	await dispatch("agent_settled", { type: "agent_settled", aborted: false });
+	const records = fake.appended.filter(({ customType }) => customType === TAIKNR_ROUND_RECORD_TYPE);
+
+	expect(records).toHaveLength(1);
+	expect((records[0].data as { deltas: { unreportedCalls: unknown[] } }).deltas.unreportedCalls).toEqual([]);
 });
 
 test("round-open cancels the summary in flight before the scorer reads the request", async () => {

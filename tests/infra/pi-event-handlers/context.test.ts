@@ -11,6 +11,7 @@ import { createConversationStateHolder } from "../../../src/app/extension/conver
 import { createConversationSummaryState } from "../../../src/app/extension/conversation-summary-state.js";
 import { createDisplayHolder } from "../../../src/app/extension/display-holder.js";
 import { createGatedPi } from "../../../src/app/extension/handler-gate.js";
+import { createSessionActivation } from "../../../src/app/extension/session-activation.js";
 import { createSessionConfig } from "../../../src/config/session-config.js";
 import { DEFAULT_TAIKNR_CONFIG, type TaiknrConfig } from "../../../src/config/taiknr-config.js";
 import type { ArchivedItem } from "../../../src/domain/archived-output.js";
@@ -20,6 +21,7 @@ import { InMemoryArchiveStore, TAIKNR_SIDE_STORE_TYPE } from "../../../src/infra
 import { registerContextHandler } from "../../../src/infra/pi-event-handlers/context.js";
 import { registerConversationSummarySettledHandler } from "../../../src/infra/pi-event-handlers/conversation-summary-settled.js";
 import type { PayloadCacheState } from "../../../src/use-cases/payload-cache.js";
+import { indicatorPush } from "../../../src/use-cases/publish-figures.js";
 import type { RecallCache } from "../../../src/use-cases/recall-relevant-context.js";
 import { createContextStub, createFakePi } from "../../support/fake-pi.js";
 import {
@@ -143,10 +145,10 @@ function harness(options: HarnessOptions = {}) {
 	};
 	registerContextHandler(createGatedPi(fake.pi, session), {
 		config: session,
+		activation: createSessionActivation(session, () => {}, indicatorPush(displays)),
+		captureConversation: () => conversation,
 		store,
 		recallCache,
-		conversation,
-		displays,
 		payloadCache,
 		summary,
 	});
@@ -194,6 +196,81 @@ function harness(options: HarnessOptions = {}) {
 		summarizer,
 	};
 }
+
+test("a rejected classifier after revocation produces no block, cache, request facts or notice", async () => {
+	let reject: ((reason: Error) => void) | undefined;
+	const test_ = harness({
+		config: { disabledModels: ["p/listed"] },
+		classify: () =>
+			new Promise((_resolve, fail) => {
+				reject = fail;
+			}),
+	});
+	const notices: string[] = [];
+	const pending = test_.fire(test_.context(notices), [prompt("why?")]);
+	const listed = { provider: "p", id: "listed" };
+	test_.session.select(listed, listed);
+	reject?.(new Error("late failure"));
+	const result = await pending;
+
+	expect(result).toBeUndefined();
+	expect(test_.recallCache).toEqual({ lastPromptKey: "", lastScoredIds: [], lastRecalledIds: [] });
+	expect(test_.conversation.current().requestRecalledIds).toEqual([]);
+	expect(test_.payloadCache.recallBlock).toBeNull();
+	expect(notices).toEqual([]);
+});
+
+test("a cancelled same-key scoring is retried while a completed decision is reused", async () => {
+	let answer: ((result: ReturnType<typeof answered>) => void) | undefined;
+	let firstRequest: unknown;
+	let calls = 0;
+	const test_ = harness({
+		config: { disabledModels: ["p/listed"] },
+		classify: (_model, request) => {
+			calls++;
+			if (calls === 1) {
+				firstRequest = request;
+				return new Promise((resolve) => {
+					answer = resolve;
+				});
+			}
+			return Promise.resolve(answered(request));
+		},
+	});
+	const messages: Messages = [prompt("why?")];
+	const first = test_.fire(test_.context(), messages);
+	const listed = { provider: "p", id: "listed" };
+	const active = { provider: "p", id: "active" };
+	test_.session.select(listed, listed);
+	answer?.(answered(firstRequest));
+	expect(await first).toBeUndefined();
+	expect(test_.recallCache.lastPromptKey).toBe("");
+	test_.session.select(active, active, listed);
+	test_.session.commitActivation(test_.session.activationCandidate);
+	const second = await test_.fire(test_.context(), messages);
+	const third = await test_.fire(test_.context(), messages);
+
+	expect(appendedBlockText(second, 0)).toContain(test_.item.id);
+	expect(appendedBlockText(third, 0)).toContain(test_.item.id);
+	expect(test_.classify).toHaveBeenCalledTimes(2);
+});
+
+test("a revoked cache-hit continuation cannot append or report its old decision", async () => {
+	const test_ = harness({ config: { disabledModels: ["p/listed"] } });
+	const messages: Messages = [prompt("why?")];
+	const first = await test_.fire(test_.context(), messages);
+	expect(appendedBlockText(first, 0)).toContain(test_.item.id);
+	const before = test_.conversation.current();
+	const pending = test_.fire(test_.context(), messages);
+	const listed = { provider: "p", id: "listed" };
+	test_.session.select(listed, listed);
+	const result = await pending;
+
+	expect(result).toBeUndefined();
+	expect(test_.conversation.current()).toBe(before);
+	expect(test_.payloadCache.recallBlock).toBeNull();
+	expect(test_.classify).toHaveBeenCalledTimes(1);
+});
 
 /** The text of the block a result appends to the message at `index`, or `undefined` when none. */
 function appendedBlockText(result: unknown, index: number): string | undefined {

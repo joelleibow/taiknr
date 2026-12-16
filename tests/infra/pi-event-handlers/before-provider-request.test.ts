@@ -87,6 +87,18 @@ test("the handler registers before_provider_request and nothing else", () => {
 	expect(fake.registered.map(({ event }) => event)).toEqual(["before_provider_request"]);
 });
 
+test("a listed switch after context return prevents the pending payload edit", () => {
+	const { session, state, fire } = harness();
+	session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, disabledModels: ["p/listed"] } });
+	state.recallBlock = "block";
+	const listed = { provider: "p", id: "listed" };
+	session.select(listed, listed);
+
+	expect(fire(RECALLING, COVERED)).toBeUndefined();
+	expect(state.nextCarrier).toBeNull();
+	expect(state.applied).toBeNull();
+});
+
 test("a covered request edits the payload and stores the placement it computed", () => {
 	const { state, fire } = harness();
 	state.recallBlock = "block";

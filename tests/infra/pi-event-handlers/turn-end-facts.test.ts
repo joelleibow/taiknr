@@ -196,8 +196,27 @@ function harness(
 		return fake.registered[0].handler(turnEndEvent(entryId, turnIndex), ctx);
 	}
 
-	return { conversation, ctx, fire, notified, payloadCache, store };
+	return { conversation, ctx, fire, notified, payloadCache, session, store };
 }
+
+test.each([
+	["usage", piUsage({ input: 100, output: 10, cacheRead: 0, cacheWrite: 0 }), "stop"],
+	["zero", piUsage({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }), "stop"],
+	["aborted", piUsage({ input: 100, output: 10, cacheRead: 0, cacheWrite: 0 }), "aborted"],
+	["error", piUsage({ input: 100, output: 10, cacheRead: 0, cacheWrite: 0 }), "error"],
+] as const)("a listed selection does not read or apply a %s response", (_label, usage, stopReason) => {
+	const test_ = harness({ branch: [assistantEntry("r1", usage, { stopReason })] });
+	test_.session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, disabledModels: ["p/listed"] } });
+	const listed = { provider: "p", id: "listed" };
+	test_.session.select(listed, listed);
+	const read = vi.spyOn(test_.ctx.sessionManager, "getBranch");
+	const before = test_.conversation.current();
+	test_.fire("r1");
+
+	expect(test_.conversation.current()).toBe(before);
+	expect(read).not.toHaveBeenCalled();
+	expect(test_.notified).toEqual([]);
+});
 
 // pi reads the retention from the shell when the lifetime is asked without options, so a developer's
 // own PI_CACHE_RETENTION would move what the gate's priced terms read.

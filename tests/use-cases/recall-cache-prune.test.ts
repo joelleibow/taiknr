@@ -3,6 +3,7 @@ import { type ArchivedItem, excerptOf } from "../../src/domain/archived-output.j
 import type { RelevanceScore } from "../../src/domain/recall.js";
 import type { ArchiveStore, FailureNotifier, RelevanceScorer, ScoringRequest } from "../../src/use-cases/ports.js";
 import {
+	commitRecallOutcome,
 	type RecallCache,
 	type RecallRelevantContextInput,
 	recallRelevantContext,
@@ -62,6 +63,7 @@ function input(eligibleIds: ReadonlySet<string>): RecallRelevantContextInput {
 	return {
 		promptKey: "1731|why did it fail?",
 		promptText: "why did it fail?",
+		lease: { signal: new AbortController().signal, isAuthorized: () => true, complete: () => {} },
 		decisionThreshold: 0.5,
 		budgetCharacters: 10_000,
 		eligibleIds,
@@ -73,8 +75,9 @@ async function recalledIds(
 	entry: RecallRelevantContextInput,
 	deps: { store: ArchiveStore; scorer: RelevanceScorer; notifier: FailureNotifier; cache: RecallCache },
 ): Promise<string[]> {
-	const outputs = await recallRelevantContext(entry, deps);
-	return outputs.map(({ id }) => id);
+	const outcome = await recallRelevantContext(entry, deps);
+	const outputs = commitRecallOutcome(outcome, { lease: entry.lease, cache: deps.cache, notifier: deps.notifier });
+	return (outputs ?? []).map(({ id }) => id);
 }
 
 test("M1: a prune under the same key reuses the cached decisions with no second call", async () => {

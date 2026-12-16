@@ -1,4 +1,5 @@
-import type { ModelSelection, SessionConfig } from "../../config/session-config.js";
+import type { ActivationLease, ModelSelection, SessionConfig } from "../../config/session-config.js";
+import type { RequestLease } from "../../use-cases/recall-relevant-context.js";
 
 export interface ActivationActions {
 	readLeafId(): string | undefined;
@@ -7,7 +8,14 @@ export interface ActivationActions {
 	revoke(): void;
 }
 
-export function createSessionActivation(session: SessionConfig, resetFirst: () => void) {
+export function createSessionActivation(
+	session: SessionConfig,
+	resetFirst: () => void,
+	indicator: (running: boolean, ids: number) => void,
+) {
+	let scoringOwner: object | undefined;
+	const requests = new WeakMap<object, { owner: ActivationLease; completed: boolean }>();
+
 	function activate(actions: ActivationActions, event: string, atOpening = false): void {
 		const status = session.decision.status;
 		if ((status !== "active" && !(atOpening && status === "awaiting-next-turn")) || session.isActive()) return;
@@ -49,12 +57,45 @@ export function createSessionActivation(session: SessionConfig, resetFirst: () =
 		session.select(model, live, previous, leafId);
 		if (prior !== undefined && !prior.isAuthorized()) {
 			actions.revoke();
+			if (scoringOwner !== undefined) {
+				scoringOwner = undefined;
+				indicator(false, 0);
+			}
 			prior.cancel();
 		}
 		if (event !== "turn_start") activate(actions, event);
 	}
 
 	return {
+		admitRequest(context: object, owner: ActivationLease): RequestLease {
+			const token = { owner, completed: false };
+			requests.set(context, token);
+			const isAuthorized = () => owner.isAuthorized() && requests.get(context) === token;
+			return {
+				signal: owner.signal,
+				isAuthorized,
+				complete: () => {
+					if (isAuthorized()) token.completed = true;
+				},
+			};
+		},
+		permitsRequestFigures(context: object): boolean {
+			const token = requests.get(context);
+			return token?.completed === true && token.owner.isAuthorized();
+		},
+		scoringIndicator(owner: Pick<ActivationLease, "isAuthorized">): (running: boolean, ids: number) => void {
+			const token = {};
+			return (running, ids) => {
+				if (running) {
+					if (!owner.isAuthorized()) return;
+					scoringOwner = token;
+					indicator(true, ids);
+				} else if (scoringOwner === token) {
+					scoringOwner = undefined;
+					if (owner.isAuthorized()) indicator(false, 0);
+				}
+			};
+		},
 		start(model: ModelSelection | undefined, actions: ActivationActions): void {
 			select(model, model, undefined, actions, "session_start");
 		},
@@ -63,6 +104,7 @@ export function createSessionActivation(session: SessionConfig, resetFirst: () =
 			session.freshStart();
 			if (prior !== undefined) {
 				actions.revoke();
+				scoringOwner = undefined;
 				prior.cancel();
 			}
 		},

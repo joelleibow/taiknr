@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createSessionConfig } from "../../config/session-config.js";
+import { resetTransientRequest } from "../../domain/conversation-state.js";
 import { createJeffersonActivation } from "../../infra/adapters/jefferson-activation.js";
 import { InMemoryArchiveStore } from "../../infra/adapters/pi-archive-adapter.js";
 import { registerActivationAgentEndHandler } from "../../infra/pi-event-handlers/activation-agent-end.js";
@@ -26,6 +27,8 @@ import { registerToolCallHandler } from "../../infra/pi-event-handlers/tool-call
 import { registerTurnEndHandler } from "../../infra/pi-event-handlers/turn-end.js";
 import { registerTurnEndFactsHandler } from "../../infra/pi-event-handlers/turn-end-facts.js";
 import { type PayloadCacheState, resetPayloadCache } from "../../use-cases/payload-cache.js";
+import type { ConversationStateHolder } from "../../use-cases/ports.js";
+import { indicatorPush } from "../../use-cases/publish-figures.js";
 import type { RecallCache } from "../../use-cases/recall-relevant-context.js";
 import { createConversationStateHolder } from "./conversation-state-holder.js";
 import { createConversationSummaryState } from "./conversation-summary-state.js";
@@ -45,7 +48,17 @@ export default function taiknr(pi: ExtensionAPI): void {
 	const argsByCallId = new Map<string, string>();
 	const originalContentByEntryId = new Map<string, unknown[]>();
 	const recallCache: RecallCache = { lastPromptKey: "", lastScoredIds: [], lastRecalledIds: [] };
-	const conversation = createConversationStateHolder();
+	let currentConversation = createConversationStateHolder();
+	const conversation: ConversationStateHolder = {
+		current: () => currentConversation.current(),
+		update: (fn) => currentConversation.update(fn),
+	};
+	const captureConversation = () => currentConversation;
+	const beginSession = () => {
+		const previous = currentConversation.current();
+		currentConversation = createConversationStateHolder();
+		currentConversation.update(() => previous);
+	};
 	const summary = createConversationSummaryState();
 	const payloadCache: PayloadCacheState = {
 		recallBlock: null,
@@ -55,25 +68,40 @@ export default function taiknr(pi: ExtensionAPI): void {
 		responsePlacement: null,
 	};
 	const displays = createDisplayHolder();
-	const activation = createSessionActivation(session, () => {
-		argsByCallId.clear();
-		originalContentByEntryId.clear();
-		recallCache.lastPromptKey = "";
-		recallCache.lastScoredIds = [];
-		recallCache.lastRecalledIds = [];
-		resetPayloadCache(payloadCache);
-	});
+	const activation = createSessionActivation(
+		session,
+		() => {
+			argsByCallId.clear();
+			originalContentByEntryId.clear();
+			recallCache.lastPromptKey = "";
+			recallCache.lastScoredIds = [];
+			recallCache.lastRecalledIds = [];
+			resetPayloadCache(payloadCache);
+		},
+		indicatorPush(displays),
+	);
 	const initializeJefferson = createJeffersonActivation({ config: session, displays, conversation, store });
 	const initialize = (ctx: ExtensionContext) => initializeJefferson(pi, ctx);
 	const revoke = () => {
 		argsByCallId.clear();
+		resetPayloadCache(payloadCache);
+		conversation.update(resetTransientRequest);
 		summary.cancel();
 	};
 
 	// Handlers stay thin Pi event bridges; adapters translate Pi DTOs to domain contracts. Each
 	// publishing registrar follows the registrar whose outcome it reads, because pi runs one event's
 	// handlers in registration order.
-	registerSessionStartHandler(pi, { store, session, conversation, summary, activation, initialize, revoke });
+	registerSessionStartHandler(pi, {
+		store,
+		session,
+		conversation,
+		summary,
+		activation,
+		initialize,
+		revoke,
+		beginSession,
+	});
 	registerModelSelectHandler(pi, { store, conversation, summary, activation, initialize, revoke });
 	registerActivationTurnStartHandler(pi, { store, conversation, summary, activation, initialize, revoke });
 	registerSessionTreeHandler(gatedPi, store, conversation, summary);
@@ -99,14 +127,18 @@ export default function taiknr(pi: ExtensionAPI): void {
 	registerRoundOpenHandler(gatedPi, { conversation, summary });
 	registerContextHandler(gatedPi, {
 		config: session,
+		activation,
+		captureConversation,
 		store,
 		recallCache,
-		conversation,
-		displays,
 		payloadCache,
 		summary,
 	});
-	registerFiguresRequestHandler(gatedPi, { displays, conversation, store });
+	registerFiguresRequestHandler(createGatedPi(pi, session, "request-figures", activation.permitsRequestFigures), {
+		displays,
+		conversation,
+		store,
+	});
 	registerBeforeProviderRequestHandler(gatedPi, payloadCache);
 	registerPayloadCacheCommitHandler(gatedPi, payloadCache);
 	registerConversationSummarySettledHandler(createGatedPi(pi, session, "settled-producer"), {

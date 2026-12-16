@@ -16,7 +16,11 @@ test("a delayed listed event cannot override the newer live model", () => {
 	session.select(active, active);
 	const events: string[] = [];
 	registerModelSelectHandler(fake.pi, {
-		activation: createSessionActivation(session, () => {}),
+		activation: createSessionActivation(
+			session,
+			() => {},
+			() => {},
+		),
 		conversation: createConversationStateHolder(),
 		store: new InMemoryArchiveStore(),
 		summary: createConversationSummaryState(),
@@ -49,7 +53,11 @@ test("a return from a missed listing revokes without inventing a leaf and restor
 	const old = session.captureActivation();
 	const events: string[] = [];
 	registerModelSelectHandler(fake.pi, {
-		activation: createSessionActivation(session, () => {}),
+		activation: createSessionActivation(
+			session,
+			() => {},
+			() => {},
+		),
 		conversation: createConversationStateHolder(),
 		store: new InMemoryArchiveStore(),
 		summary: createConversationSummaryState(),
@@ -81,7 +89,11 @@ test("a current listed selection revokes the active authority", () => {
 	session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, disabledModels: ["p/listed"] } });
 	const events: string[] = [];
 	registerModelSelectHandler(fake.pi, {
-		activation: createSessionActivation(session, () => {}),
+		activation: createSessionActivation(
+			session,
+			() => {},
+			() => {},
+		),
 		conversation: createConversationStateHolder(),
 		store: new InMemoryArchiveStore(),
 		summary: createConversationSummaryState(),

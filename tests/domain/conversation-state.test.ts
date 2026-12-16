@@ -14,6 +14,7 @@ import {
 	removePending,
 	replaceItemSize,
 	replacePreviousRequest,
+	resetTransientRequest,
 	restored,
 	settled,
 	stagePending,
@@ -72,6 +73,25 @@ function call(sentSize = 2_000, kind: UnreportedCall["kind"] = "classifier"): Un
 function state(overrides: Partial<ConversationState> = {}): ConversationState {
 	return { ...emptyState(), ...overrides };
 }
+
+test("revocation clears request-local facts without losing accrued round history", () => {
+	const before = state({
+		requestRecalledIds: ["a1"],
+		requestThinkingLevel: "high",
+		estimatedTokens: 123,
+		estimateMiss: 7,
+		roundRecalledIds: ["a1"],
+		round: { ...emptyState().round, heldBack: 25 },
+	});
+	const after = resetTransientRequest(before);
+
+	expect(after.requestRecalledIds).toEqual([]);
+	expect(after.requestThinkingLevel).toBe("off");
+	expect(after.estimatedTokens).toBeUndefined();
+	expect(after.estimateMiss).toBeUndefined();
+	expect(after.roundRecalledIds).toEqual(["a1"]);
+	expect(after.round.heldBack).toBe(25);
+});
 
 test("a session starts with no turn, no key, no item and no previous request", () => {
 	const empty = emptyState();
