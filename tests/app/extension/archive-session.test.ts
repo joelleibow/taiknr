@@ -413,6 +413,22 @@ test("a settled run stubs its large output, keeps the image and records the item
 	expect(projectedToolResult(session)?.content).toEqual([{ type: "text", text: STUB.replace("{id}", id) }, IMAGE]);
 });
 
+test("the persisted round contains only deltas and path, never the raw output or stub", async () => {
+	const { errors, faux, session } = await sessionHarness({ workDirectory, agentDirectory });
+	queueToolRun(faux);
+	await session.prompt("archive first");
+	const branch = session.sessionManager.getBranch();
+	const raw = branch.find((entry) => entry.type === "message" && entry.message.role === "toolResult");
+	const id = latestToolResultEntryId(session);
+	const records = roundRecords(session);
+	expect(errors).toEqual([]);
+	expect(JSON.stringify(raw)).toContain(BIG_TEXT);
+	expect(records).toHaveLength(1);
+	expect(Object.keys(records[0] as object).sort()).toEqual(["deltas", "path"]);
+	expect(JSON.stringify(records[0])).not.toContain(BIG_TEXT);
+	expect(JSON.stringify(records[0])).not.toContain(STUB.replace("{id}", id));
+});
+
 test("a settled run in a session with no display installed appends exactly one round record", async () => {
 	// The switch is the only way a session has no display: with it on taiknr installs Jefferson's.
 	writeClassifierAgentConfig(agentDirectory, { jeffersonInstruments: false });
