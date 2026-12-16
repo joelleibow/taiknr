@@ -87,6 +87,18 @@ test("the handler registers before_provider_request and nothing else", () => {
 	expect(fake.registered.map(({ event }) => event)).toEqual(["before_provider_request"]);
 });
 
+test("a listed switch after context return prevents the pending payload edit", () => {
+	const { session, state, fire } = harness();
+	session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, disabledModels: ["p/listed"] } });
+	state.recallBlock = "block";
+	const listed = { provider: "p", id: "listed" };
+	session.select(listed, listed);
+
+	expect(fire(RECALLING, COVERED)).toBeUndefined();
+	expect(state.nextCarrier).toBeNull();
+	expect(state.applied).toBeNull();
+});
+
 test("a covered request edits the payload and stores the placement it computed", () => {
 	const { state, fire } = harness();
 	state.recallBlock = "block";
@@ -99,6 +111,19 @@ test("a covered request edits the payload and stores the placement it computed",
 	const messages = output.messages as Block[];
 	const [content] = (messages[0] as Block).content as Block[];
 	expect(content).toEqual({ type: "text", text: "own", cache_control: { type: "ephemeral", ttl: "1h" } });
+});
+
+test("a recall edit preserves the complete one-marked system array", () => {
+	const { state, fire } = harness();
+	state.recallBlock = "block";
+	const output = fire(RECALLING, COVERED) as Block;
+	expect(output).toBeDefined();
+	expect(output.system).toEqual(RECALLING.system);
+	expect((output.system as Block[]).filter((block) => block.cache_control !== undefined)).toEqual([
+		text("identity", PI),
+	]);
+	const messages = output.messages as Block[];
+	expect((messages[0].content as Block[])[0].cache_control).toEqual(PI);
 });
 
 test("an uncovered model and a request carrying no model leave the payload exactly as earlier handlers left it", () => {

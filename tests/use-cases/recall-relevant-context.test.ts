@@ -3,9 +3,10 @@ import { type ArchivedItem, excerptOf } from "../../src/domain/archived-output.j
 import { formatRecalledContext, type RelevanceScore } from "../../src/domain/recall.js";
 import type { ArchiveStore, FailureNotifier, RelevanceScorer, ScoringRequest } from "../../src/use-cases/ports.js";
 import {
+	commitRecallOutcome,
+	recallRelevantContext as prepareRecall,
 	type RecallCache,
 	type RecallRelevantContextInput,
-	recallRelevantContext,
 } from "../../src/use-cases/recall-relevant-context.js";
 
 /** An archived item carrying just the fields the recall path reads. */
@@ -79,6 +80,7 @@ function input(overrides: Partial<RecallRelevantContextInput> = {}): RecallRelev
 	return {
 		promptKey: "1731|why did it fail?",
 		promptText: "why did it fail?",
+		lease: { signal: new AbortController().signal, isAuthorized: () => true, complete: () => {} },
 		decisionThreshold: 0.5,
 		budgetCharacters: 10_000,
 		eligibleIds: new Set([A.id, B.id, C.id]),
@@ -87,6 +89,14 @@ function input(overrides: Partial<RecallRelevantContextInput> = {}): RecallRelev
 }
 
 const freshCache = (): RecallCache => ({ lastPromptKey: "", lastScoredIds: [], lastRecalledIds: [] });
+
+async function recallRelevantContext(
+	entry: RecallRelevantContextInput,
+	deps: { store: ArchiveStore; scorer: RelevanceScorer; notifier: FailureNotifier; cache: RecallCache },
+) {
+	const outcome = await prepareRecall(entry, deps);
+	return commitRecallOutcome(outcome, { lease: entry.lease, cache: deps.cache, notifier: deps.notifier }) ?? [];
+}
 
 /** What the use case recalls, as the ids it returns in block order. */
 async function recalledIds(
@@ -97,11 +107,64 @@ async function recalledIds(
 	return outputs.map(({ id }) => id);
 }
 
+test("a revoked deferred scoring produces no usable result, cached decision or notice", async () => {
+	let authorized = true;
+	let answer: ((scores: RelevanceScore[]) => void) | undefined;
+	const scorer: RelevanceScorer = {
+		score: () =>
+			new Promise((resolve) => {
+				answer = resolve;
+			}),
+	};
+	const cache = freshCache();
+	const { notifier, messages } = fakeNotifier();
+	const lease = { signal: new AbortController().signal, isAuthorized: () => authorized, complete: () => {} };
+	const pending = prepareRecall(input({ lease }), { store: fakeStore([A]), scorer, cache });
+	authorized = false;
+	answer?.([{ id: A.id, probability: 0.9 }]);
+	const outcome: unknown = await pending;
+
+	expect(outcome).toEqual({ kind: "abandoned" });
+	expect(commitRecallOutcome(await pending, { lease, cache, notifier })).toBeUndefined();
+	expect(cache).toEqual(freshCache());
+	expect(messages).toEqual([]);
+});
+
+test("a scored decision stays tentative until an authorized commit", async () => {
+	let authorized = true;
+	const lease = { signal: new AbortController().signal, isAuthorized: () => authorized, complete: () => {} };
+	const cache = freshCache();
+	const { notifier, messages } = fakeNotifier();
+	const { scorer } = fakeScorer([{ id: A.id, probability: 0.9 }]);
+	const outcome = await prepareRecall(input({ lease }), { store: fakeStore([A]), scorer, cache });
+	expect(outcome.kind).toBe("ready");
+	expect(cache).toEqual(freshCache());
+	authorized = false;
+	expect(commitRecallOutcome(outcome, { lease, cache, notifier })).toBeUndefined();
+	expect(cache).toEqual(freshCache());
+	expect(messages).toEqual([]);
+});
+
+test("a refused scoring notice and cache update are discarded when its owner is revoked", async () => {
+	let authorized = true;
+	const lease = { signal: new AbortController().signal, isAuthorized: () => authorized, complete: () => {} };
+	const cache = freshCache();
+	const { notifier, messages } = fakeNotifier();
+	const { scorer } = failingScorer("classifier failed");
+	const outcome = await prepareRecall(input({ lease }), { store: fakeStore([A]), scorer, cache });
+	expect(outcome.kind).toBe("ready");
+	expect(messages).toEqual([]);
+	authorized = false;
+	expect(commitRecallOutcome(outcome, { lease, cache, notifier })).toBeUndefined();
+	expect(messages).toEqual([]);
+	expect(cache).toEqual(freshCache());
+});
+
 test("a new key scores every eligible item in store order, with its stubs and the caller's signal", async () => {
 	const { scorer, calls } = fakeScorer([{ id: A.id, probability: 0.9 }]);
 	const signal = new AbortController().signal;
 
-	await recallRelevantContext(input({ signal }), {
+	await recallRelevantContext(input({ lease: { signal, isAuthorized: () => true, complete: () => {} } }), {
 		store: fakeStore([A, B]),
 		scorer,
 		notifier: fakeNotifier().notifier,

@@ -4,19 +4,13 @@ import {
 	type ExtensionAPI,
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import type { SessionConfig } from "../../config/session-config.js";
+import type { ActivationLease, SessionConfig } from "../../config/session-config.js";
 import { formatRecalledContext } from "../../domain/recall.js";
 import { createMetrics } from "../../use-cases/apply-call-accounting.js";
 import type { PayloadCacheState } from "../../use-cases/payload-cache.js";
-import type {
-	ArchiveStore,
-	ConversationStateHolder,
-	ConversationSummaryState,
-	DisplayHolder,
-} from "../../use-cases/ports.js";
-import { indicatorPush } from "../../use-cases/publish-figures.js";
-import type { RecallCache } from "../../use-cases/recall-relevant-context.js";
-import { recallRelevantContext } from "../../use-cases/recall-relevant-context.js";
+import type { ArchiveStore, ConversationStateHolder, ConversationSummaryState } from "../../use-cases/ports.js";
+import type { RecallCache, RequestLease } from "../../use-cases/recall-relevant-context.js";
+import { commitRecallOutcome, recallRelevantContext } from "../../use-cases/recall-relevant-context.js";
 import { readEligibleArchivedIds } from "../adapters/pi-archive-adapter.js";
 import {
 	appendRecalledContextToMessages,
@@ -47,10 +41,13 @@ export function registerContextHandler(
 	pi: ExtensionAPI,
 	deps: {
 		config: SessionConfig;
+		activation: {
+			admitRequest(context: object, owner: ActivationLease): RequestLease;
+			scoringIndicator(owner: Pick<ActivationLease, "isAuthorized">): (running: boolean, ids: number) => void;
+		};
+		captureConversation(): ConversationStateHolder;
 		store: ArchiveStore;
 		recallCache: RecallCache;
-		conversation: ConversationStateHolder;
-		displays: DisplayHolder;
 		payloadCache: PayloadCacheState;
 		summary: ConversationSummaryState;
 	},
@@ -62,9 +59,14 @@ export function registerContextHandler(
 	const invalidFact = createOncePerSessionNotifier(() => current);
 
 	pi.on("context_with_system", async (event, ctx) => {
-		// Cell (a) is this request's block and never an earlier request's, so it clears before every
-		// return below (D4).
+		const owner = deps.config.captureActivation();
+		if (owner === undefined) return;
+		const lease = deps.activation.admitRequest(ctx, owner);
+		const conversation = deps.captureConversation();
 		deps.payloadCache.recallBlock = null;
+		deps.payloadCache.nextCarrier = null;
+		deps.payloadCache.applied = null;
+		deps.payloadCache.responsePlacement = null;
 		// The cell carries this event's ctx, so a notice reaches the request that failed.
 		current = ctx;
 
@@ -80,12 +82,15 @@ export function registerContextHandler(
 		const window = reading?.contextWindow;
 		const thinkingLevel = pi.getThinkingLevel();
 		const metrics = createMetrics({
-			conversation: deps.conversation,
-			indicator: indicatorPush(deps.displays),
+			conversation,
+			indicator: deps.activation.scoringIndicator(lease),
 			invalidFact,
+			authorized: () => lease.isAuthorized(),
 		});
-		const report = (recalledIds: string[]): void =>
+		const report = (recalledIds: string[]): void => {
 			metrics.requestFacts({ recalledIds, estimatedTokens, thinkingLevel });
+			lease.complete();
+		};
 
 		const prompt = extractLatestUserPrompt(event.messages);
 		if (prompt === undefined) {
@@ -115,28 +120,26 @@ export function registerContextHandler(
 		const stored = deps.summary.current();
 		const summary = key === undefined || stored?.key !== key ? undefined : stored.text;
 		const scorer = createPiJevScorerAdapter(ctx, state.config, metrics);
-		const outputs = await recallRelevantContext(
+		const outcome = await recallRelevantContext(
 			{
 				promptKey: prompt.promptKey,
 				promptText: prompt.promptText,
+				lease,
 				decisionThreshold: state.config.decisionThreshold,
-				signal: ctx.signal,
 				budgetCharacters,
 				eligibleIds: readEligibleArchivedIds(branch),
 				summary,
 			},
-			{ store: deps.store, scorer, notifier, cache: deps.recallCache },
+			{ store: deps.store, scorer, cache: deps.recallCache },
 		);
-		if (outputs.length === 0) {
-			report([]);
-			return;
-		}
-
-		const block = formatRecalledContext(outputs);
-		deps.payloadCache.recallBlock = block;
-		// The block's own ids are this request's recalled set; the accounting cannot throw, so the block
-		// it built is never lost to a fault in it.
+		if (outcome.kind === "abandoned" || !lease.isAuthorized()) return;
+		const outputs = outcome.outputs;
+		const block = outputs.length === 0 ? undefined : formatRecalledContext(outputs);
+		const messages =
+			outputs.length === 0 ? undefined : appendRecalledContextToMessages(event.messages, prompt.messageIndex, outputs);
+		if (commitRecallOutcome(outcome, { lease, cache: deps.recallCache, notifier }) === undefined) return;
+		if (block !== undefined) deps.payloadCache.recallBlock = block;
 		report(outputs.map((output) => output.id));
-		return { messages: appendRecalledContextToMessages(event.messages, prompt.messageIndex, outputs) };
+		return messages === undefined ? undefined : { messages };
 	});
 }

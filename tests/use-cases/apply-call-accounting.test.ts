@@ -27,6 +27,88 @@ function endWith(costDollars: number): ScoringEnd {
 	};
 }
 
+test("a revoked scoring completion accounts its spend but does not finish the indicator", () => {
+	const conversation = createConversationStateHolder();
+	const pushed: { running: boolean; ids: number }[] = [];
+	let active = true;
+	const metrics = createMetrics({
+		conversation,
+		indicator: (running, ids) => {
+			pushed.push({ running, ids });
+		},
+		invalidFact: recordingNotifier().notifier,
+		authorized: () => active,
+	});
+	metrics.started(3);
+	active = false;
+	metrics.ended(endWith(0.5));
+
+	expect(pushed).toEqual([{ running: true, ids: 3 }]);
+	expect(conversation.current().round.spendDollars).toBe(0.5);
+});
+
+test("a revoked invalid fact does not consume a successor's notice", () => {
+	const conversation = createConversationStateHolder();
+	const messages: string[] = [];
+	let notified = false;
+	const notifier: FailureNotifier = {
+		notifyOnce: (message) => {
+			if (!notified) {
+				notified = true;
+				messages.push(message);
+			}
+		},
+	};
+	let oldAuthorized = true;
+	const old = createMetrics({
+		conversation,
+		indicator: () => {},
+		invalidFact: notifier,
+		authorized: () => oldAuthorized,
+	});
+	const successor = createMetrics({ conversation, indicator: () => {}, invalidFact: notifier, authorized: () => true });
+	oldAuthorized = false;
+	old.ended(endWith(-1));
+	successor.requestFacts({ recalledIds: [], estimatedTokens: -1, thinkingLevel: "off" });
+
+	expect(messages).toHaveLength(1);
+	expect(messages[0]).toContain("estimatedTokens");
+});
+
+test("revoked request facts cannot change request or round state", () => {
+	const conversation = createConversationStateHolder();
+	const metrics = createMetrics({
+		conversation,
+		indicator: () => {},
+		invalidFact: recordingNotifier().notifier,
+		authorized: () => false,
+	});
+	metrics.requestFacts({ recalledIds: ["a1"], estimatedTokens: 100, thinkingLevel: "high" });
+
+	expect(conversation.current()).toEqual(emptyState());
+});
+
+test("a scoring completion applies its dispatched facts at most once", () => {
+	const conversation = createConversationStateHolder();
+	const effects: { running: boolean; ids: number }[] = [];
+	const metrics = createMetrics({
+		conversation,
+		indicator: (running, ids) => effects.push({ running, ids }),
+		invalidFact: recordingNotifier().notifier,
+		authorized: () => true,
+	});
+	metrics.started(2);
+	metrics.ended(endWith(0.25));
+	metrics.ended(endWith(0.25));
+
+	expect(conversation.current().round.spendDollars).toBe(0.25);
+	expect(conversation.current().round.unreportedCalls).toHaveLength(1);
+	expect(effects).toEqual([
+		{ running: true, ids: 2 },
+		{ running: false, ids: 0 },
+	]);
+});
+
 test("the indicator reports the scoring's start and its end, and no figure set", () => {
 	const displays = createDisplayHolder();
 	const pushed: { running: boolean; ids: number }[] = [];
@@ -44,6 +126,7 @@ test("the indicator reports the scoring's start and its end, and no figure set",
 		conversation,
 		indicator: indicatorPush(displays),
 		invalidFact: recordingNotifier().notifier,
+		authorized: () => true,
 	});
 
 	metrics.started(3);
@@ -65,6 +148,7 @@ test("the end says it stopped before it replaces the accrual", () => {
 			seen.push(`${running}:${ids}:${conversation.current().round.spendDollars}`);
 		},
 		invalidFact: recordingNotifier().notifier,
+		authorized: () => true,
 	});
 
 	metrics.started(2);
@@ -80,6 +164,7 @@ test("the end records the spend, the unreported calls and the zero-priced count"
 		conversation,
 		indicator: () => {},
 		invalidFact: recordingNotifier().notifier,
+		authorized: () => true,
 	});
 
 	metrics.ended({ costDollars: 0.75, unreportedCalls: endWith(0).unreportedCalls, unpricedCalls: 2 });
@@ -96,6 +181,7 @@ test("the request's facts reach the accrual, its thinking level included", () =>
 		conversation,
 		indicator: () => {},
 		invalidFact: recordingNotifier().notifier,
+		authorized: () => true,
 	});
 
 	metrics.requestFacts({ recalledIds: ["a1", "b2"], estimatedTokens: 1_386, thinkingLevel: "high" });
@@ -110,7 +196,7 @@ test("the request's facts reach the accrual, its thinking level included", () =>
 test("an end whose cost is negative is refused, reported and not applied", () => {
 	const conversation = createConversationStateHolder();
 	const { notifier, messages } = recordingNotifier();
-	const metrics = createMetrics({ conversation, indicator: () => {}, invalidFact: notifier });
+	const metrics = createMetrics({ conversation, indicator: () => {}, invalidFact: notifier, authorized: () => true });
 
 	expect(() => metrics.ended(endWith(-0.5))).not.toThrow();
 
@@ -123,7 +209,7 @@ test("an end whose cost is negative is refused, reported and not applied", () =>
 test("an end whose cost is not finite is refused", () => {
 	const conversation = createConversationStateHolder();
 	const { notifier, messages } = recordingNotifier();
-	const metrics = createMetrics({ conversation, indicator: () => {}, invalidFact: notifier });
+	const metrics = createMetrics({ conversation, indicator: () => {}, invalidFact: notifier, authorized: () => true });
 
 	metrics.ended(endWith(Number.POSITIVE_INFINITY));
 
@@ -134,7 +220,7 @@ test("an end whose cost is not finite is refused", () => {
 test("a request's estimate that is negative is refused", () => {
 	const conversation = createConversationStateHolder();
 	const { notifier, messages } = recordingNotifier();
-	const metrics = createMetrics({ conversation, indicator: () => {}, invalidFact: notifier });
+	const metrics = createMetrics({ conversation, indicator: () => {}, invalidFact: notifier, authorized: () => true });
 
 	metrics.requestFacts({ recalledIds: ["a1"], estimatedTokens: -1, thinkingLevel: "off" });
 
@@ -147,7 +233,12 @@ test("a request's estimate that is negative is refused", () => {
 test("a refused end leaves the state exactly as it stood", () => {
 	const conversation = createConversationStateHolder();
 	conversation.update(() => ({ ...emptyState(), round: { ...emptyState().round, spendDollars: 1 } }));
-	const metrics = createMetrics({ conversation, indicator: () => {}, invalidFact: recordingNotifier().notifier });
+	const metrics = createMetrics({
+		conversation,
+		indicator: () => {},
+		invalidFact: recordingNotifier().notifier,
+		authorized: () => true,
+	});
 
 	metrics.ended(endWith(-1));
 
@@ -156,7 +247,12 @@ test("a refused end leaves the state exactly as it stood", () => {
 
 test("an invalid request fact leaves the block's own facts alone", () => {
 	const conversation = createConversationStateHolder();
-	const metrics = createMetrics({ conversation, indicator: () => {}, invalidFact: recordingNotifier().notifier });
+	const metrics = createMetrics({
+		conversation,
+		indicator: () => {},
+		invalidFact: recordingNotifier().notifier,
+		authorized: () => true,
+	});
 	metrics.requestFacts({ recalledIds: ["a1"], estimatedTokens: 900, thinkingLevel: "off" });
 
 	metrics.requestFacts({ recalledIds: ["b2"], estimatedTokens: Number.NaN, thinkingLevel: "high" });

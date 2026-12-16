@@ -59,6 +59,17 @@ export type RestoredParts =
 			previousRequest: PreviousRequest | undefined;
 	  }
 	| {
+			kind: "resume";
+			continued: boolean;
+			marks: ReadonlyMap<string, Mark>;
+			heldIds: ReadonlySet<string>;
+			pruned: ReadonlySet<string>;
+			sigma: ReadonlyMap<string, number>;
+			path: RoundRecord["path"] | undefined;
+			openingKey: string | undefined;
+			previousRequest: PreviousRequest | undefined;
+	  }
+	| {
 			kind: "compact";
 			marks: ReadonlyMap<string, Mark>;
 			heldIds: ReadonlySet<string>;
@@ -120,6 +131,16 @@ function heldTally(tally: Readonly<Record<string, number>>, heldIds: ReadonlySet
 /** The pending items a compaction's derivation left standing, in the order they were staged. */
 function keptPending(items: ArchivedItem[], pruned: ReadonlySet<string>): ArchivedItem[] {
 	return items.filter((item) => !pruned.has(item.id));
+}
+
+export function resetTransientRequest(state: ConversationState): ConversationState {
+	return {
+		...state,
+		requestRecalledIds: [],
+		requestThinkingLevel: emptyState().requestThinkingLevel,
+		estimatedTokens: undefined,
+		estimateMiss: undefined,
+	};
 }
 
 /** A round's opening key opens a round when it differs from the key already held. */
@@ -249,6 +270,25 @@ export function restored(state: ConversationState, parts: RestoredParts): Conver
 			fileTotals: parts.fileTotals,
 			turnOrdinal: parts.path?.turnOrdinal ?? 0,
 			recalledTurns: heldTally(parts.path?.recalledTurns ?? {}, parts.heldIds),
+			previousRequest: parts.previousRequest,
+		};
+	}
+	if (parts.kind === "resume") {
+		return {
+			...resetTransientRequest(state),
+			marks: parts.marks,
+			pendingItems: keptPending(state.pendingItems, parts.pruned),
+			sigma: parts.sigma,
+			openingKey: parts.openingKey,
+			turnOrdinal: parts.continued ? state.turnOrdinal : (parts.path?.turnOrdinal ?? 0),
+			recalledTurns: heldTally(
+				parts.continued ? state.recalledTurns : (parts.path?.recalledTurns ?? {}),
+				parts.heldIds,
+			),
+			roundRecalledIds:
+				parts.continued && parts.openingKey !== undefined && parts.openingKey === state.openingKey
+					? state.roundRecalledIds
+					: [],
 			previousRequest: parts.previousRequest,
 		};
 	}

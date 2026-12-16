@@ -14,6 +14,7 @@ import {
 	removePending,
 	replaceItemSize,
 	replacePreviousRequest,
+	resetTransientRequest,
 	restored,
 	settled,
 	stagePending,
@@ -72,6 +73,25 @@ function call(sentSize = 2_000, kind: UnreportedCall["kind"] = "classifier"): Un
 function state(overrides: Partial<ConversationState> = {}): ConversationState {
 	return { ...emptyState(), ...overrides };
 }
+
+test("revocation clears request-local facts without losing accrued round history", () => {
+	const before = state({
+		requestRecalledIds: ["a1"],
+		requestThinkingLevel: "high",
+		estimatedTokens: 123,
+		estimateMiss: 7,
+		roundRecalledIds: ["a1"],
+		round: { ...emptyState().round, heldBack: 25 },
+	});
+	const after = resetTransientRequest(before);
+
+	expect(after.requestRecalledIds).toEqual([]);
+	expect(after.requestThinkingLevel).toBe("off");
+	expect(after.estimatedTokens).toBeUndefined();
+	expect(after.estimateMiss).toBeUndefined();
+	expect(after.roundRecalledIds).toEqual(["a1"]);
+	expect(after.round.heldBack).toBe(25);
+});
 
 test("a session starts with no turn, no key, no item and no previous request", () => {
 	const empty = emptyState();
@@ -381,6 +401,104 @@ test("A31 a start's and a tree's restore carry the rebuilt predecessor, and a co
 
 	const compact: RestoredParts = { kind: "compact", marks: new Map(), heldIds: new Set(), pruned: new Set() };
 	expect(restored(state({ previousRequest: previous() }), compact).previousRequest).toEqual(previous());
+});
+
+test("a continuing activation keeps live ordinal and held tally rather than the persisted snapshot", () => {
+	const before = state({ turnOrdinal: 9, recalledTurns: { a1: 5, a2: 6 } });
+	const after = restored(before, {
+		kind: "resume",
+		continued: true,
+		marks: new Map(),
+		heldIds: new Set(["a1"]),
+		pruned: new Set(),
+		sigma: new Map([["p/m", 200]]),
+		path: { turnOrdinal: 4, recalledTurns: { a1: 1 } },
+		openingKey: "prompt",
+		previousRequest: undefined,
+	});
+
+	expect(after.turnOrdinal).toBe(9);
+	expect(after.recalledTurns).toEqual({ a1: 5 });
+	expect(after.sigma.get("p/m")).toBe(200);
+	expect(after.openingKey).toBe("prompt");
+});
+
+test("a navigated activation uses target-path ordinal and tally, not the abandoned live snapshot", () => {
+	const before = state({ turnOrdinal: 9, recalledTurns: { a1: 5, a2: 6 } });
+	const after = restored(before, {
+		kind: "resume",
+		continued: false,
+		marks: new Map(),
+		heldIds: new Set(["a1"]),
+		pruned: new Set(),
+		sigma: new Map([["p/m", 200]]),
+		path: { turnOrdinal: 4, recalledTurns: { a1: 1, a2: 2 } },
+		openingKey: "prompt",
+		previousRequest: undefined,
+	});
+
+	expect(after.turnOrdinal).toBe(4);
+	expect(after.recalledTurns).toEqual({ a1: 1 });
+	expect(after.sigma.get("p/m")).toBe(200);
+});
+
+test("resume clears transient request facts and keeps round recall only for the same defined prompt", () => {
+	const before = state({
+		openingKey: "prompt",
+		requestRecalledIds: ["a1"],
+		requestThinkingLevel: "high",
+		roundRecalledIds: ["a1"],
+		estimatedTokens: 42,
+		estimateMiss: 7,
+	});
+	const parts: RestoredParts = {
+		kind: "resume",
+		continued: true,
+		marks: new Map(),
+		heldIds: new Set(["a1"]),
+		pruned: new Set(),
+		sigma: new Map(),
+		path: undefined,
+		openingKey: "prompt",
+		previousRequest: undefined,
+	};
+	const after = restored(before, parts);
+
+	expect(after.requestRecalledIds).toEqual([]);
+	expect(after.requestThinkingLevel).toBe("off");
+	expect(after.estimatedTokens).toBeUndefined();
+	expect(after.estimateMiss).toBeUndefined();
+	expect(after.roundRecalledIds).toEqual(["a1"]);
+	expect(restored(before, { ...parts, openingKey: "different" }).roundRecalledIds).toEqual([]);
+	expect(restored(before, { ...parts, openingKey: undefined }).roundRecalledIds).toEqual([]);
+	expect(restored({ ...before, openingKey: undefined }, { ...parts, openingKey: undefined }).roundRecalledIds).toEqual(
+		[],
+	);
+	expect(restored(before, { ...parts, continued: false }).roundRecalledIds).toEqual([]);
+});
+
+test("resume preserves financial accrual and only unpruned staged items on either lineage", () => {
+	const before = state({
+		fileTotals: { ...emptyState().fileTotals, heldBack: 400 },
+		round: { ...emptyState().round, spendDollars: 0.25 },
+		pendingItems: [item({ id: "pruned" }), item({ id: "kept" })],
+	});
+	for (const continued of [true, false]) {
+		const after = restored(before, {
+			kind: "resume",
+			continued,
+			marks: new Map(),
+			heldIds: new Set(),
+			pruned: new Set(["pruned"]),
+			sigma: new Map(),
+			path: undefined,
+			openingKey: undefined,
+			previousRequest: undefined,
+		});
+		expect(after.fileTotals.heldBack).toBe(400);
+		expect(after.round.spendDollars).toBe(0.25);
+		expect(after.pendingItems.map((entry) => entry.id)).toEqual(["kept"]);
+	}
 });
 
 test("a compact's restore keeps the previous request and empties the σ map", () => {

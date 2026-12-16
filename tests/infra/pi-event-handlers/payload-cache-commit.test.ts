@@ -91,13 +91,73 @@ function harness(options: { state?: PayloadCacheState } = {}) {
 		);
 	};
 
-	return { fake, state, fire };
+	return { fake, state, session, fire };
 }
 
 test("the commit handler registers message_end and nothing else", () => {
 	const { fake } = harness();
 
 	expect(fake.registered.map(({ event }) => event)).toEqual(["message_end", "before_provider_request"]);
+});
+
+test.each(["active", "listed", "pending", "failed"] as const)(
+	"an idle replay on a %s session follows effective activation without committing placement",
+	(kind) => {
+		const placement = { carrierRead: "answered", block: "cached" as const };
+		const { session, state, fire } = harness({
+			state: { recallBlock: null, carrier: RECORD, nextCarrier: null, applied: null, responsePlacement: placement },
+		});
+		session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, disabledModels: ["p/listed"] } });
+		const listed = { provider: "p", id: "listed" };
+		const active = { provider: "p", id: "active" };
+		if (kind === "listed" || kind === "pending") session.select(listed, listed);
+		session.openTurn();
+		if (kind === "pending") session.select(active, active, listed);
+		session.closeTurn();
+		if (kind === "failed") {
+			session.failActivation({
+				transition: "resume",
+				event: "turn_start",
+				selection: active,
+				cause: new Error("failed"),
+			});
+		}
+		const payload = { ...HANDOFF, system: [text("identity", PI), text("rules", PI)] };
+		const first = fire("before_provider_request", payload) as Block | undefined;
+		const second = fire("before_provider_request", payload) as Block | undefined;
+		if (kind === "active") {
+			expect(first).toEqual(second);
+			const system = first?.system as Block[];
+			expect(system).toEqual([text("identity"), text("rules", PI)]);
+			const messages = first?.messages as Block[];
+			expect((messages[0].content as Block[])[0].cache_control).toEqual(PI);
+		} else {
+			expect(first).toBeUndefined();
+			expect(second).toBeUndefined();
+		}
+		expect(state.carrier).toEqual(RECORD);
+		expect(state.responsePlacement).toEqual(placement);
+	},
+);
+
+test("an uninterrupted unlisted switch keeps the matching carrier", () => {
+	const { session, state, fire } = harness();
+	session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, disabledModels: ["p/listed"] } });
+	const first = { provider: "p", id: "first" };
+	const second = { provider: "p", id: "second" };
+	session.select(first, first);
+	const before = fire("before_provider_request", HANDOFF) as Block;
+	session.select(second, second, first);
+	const after = fire("before_provider_request", HANDOFF) as Block;
+
+	expect(before).toBeDefined();
+	expect(after).toBeDefined();
+	for (const output of [before, after]) {
+		const messages = output.messages as Block[];
+		const content = (messages[0] as Block).content as Block[];
+		expect(content[0]?.cache_control).toEqual(PI);
+	}
+	expect(state.carrier).toEqual(RECORD);
 });
 
 test("two handoff calls with no message_end between them carry the carry both times", () => {
@@ -116,6 +176,21 @@ test("two handoff calls with no message_end between them carry the carry both ti
 
 /** A recalling request: recall's block is the last block of the newest user message, after its own text. */
 const RECALLING = { ...HANDOFF, messages: [{ role: "user", content: [text("own"), text("block", PI)] }] };
+
+test("a listed switch between edit and response prevents placement commit", () => {
+	const { session, state, fire } = harness({
+		state: { recallBlock: "block", carrier: null, nextCarrier: null, applied: null, responsePlacement: null },
+	});
+	session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, disabledModels: ["p/listed"] } });
+	fire("before_provider_request", RECALLING);
+	expect(state.nextCarrier).toEqual({ index: 0, fingerprint: "own", block: "block" });
+	const listed = { provider: "p", id: "listed" };
+	session.select(listed, listed);
+	fire("message_end", assistant());
+
+	expect(state.carrier).toBeNull();
+	expect(state.responsePlacement).toBeNull();
+});
 
 test("a valid assistant response commits the record the payload call computed", () => {
 	const { state, fire } = harness({

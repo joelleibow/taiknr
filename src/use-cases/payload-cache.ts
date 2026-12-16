@@ -18,6 +18,15 @@ export interface AppliedPlacement {
 	block: RecallBlockState;
 }
 
+/** Revocation resets all five cells. */
+export function resetPayloadCache(state: PayloadCacheState): void {
+	state.recallBlock = null;
+	state.carrier = null;
+	state.nextCarrier = null;
+	state.applied = null;
+	state.responsePlacement = null;
+}
+
 /** The per-session cell the payload handler, the commit handler, recall's handler and the registrar share. */
 export interface PayloadCacheState {
 	/** Cell (a): the exact block text this request carries, cleared at every `context_with_system`. */

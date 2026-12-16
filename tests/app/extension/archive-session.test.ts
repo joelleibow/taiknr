@@ -24,7 +24,11 @@ import {
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { CONFIG_FILE_NAME } from "../../../src/config/taiknr-config.js";
 import { type ArchivedItem, asArchivedItem } from "../../../src/domain/archived-output.js";
-import { isValidRoundRecord, TAIKNR_ROUND_RECORD_TYPE } from "../../../src/domain/conversation-record.js";
+import {
+	isValidRoundRecord,
+	TAIKNR_PREVIOUS_REQUEST_TYPE,
+	TAIKNR_ROUND_RECORD_TYPE,
+} from "../../../src/domain/conversation-record.js";
 import {
 	readArchiveBatchesFromBranch,
 	TAIKNR_ARCHIVE_BATCH_TYPE,
@@ -125,6 +129,13 @@ function latestToolResultEntryId(session: AgentSession): string {
 	return entry.id;
 }
 
+/** The named model configured for the session fixture. */
+function fauxModel(faux: FauxProviderHandle, id: "active" | "listed") {
+	const model = faux.getModel(id);
+	if (model === undefined) throw new Error(`missing faux model ${id}`);
+	return model;
+}
+
 /** Queue the two responses a settled tool run needs: the call, then the turn that settles it. */
 function queueToolRun(faux: FauxProviderHandle): void {
 	faux.setResponses([
@@ -132,6 +143,236 @@ function queueToolRun(faux: FauxProviderHandle): void {
 		fauxAssistantMessage([fauxText("done")], { stopReason: "stop" }),
 	]);
 }
+
+test("a listed startup leaves results raw and only later active work is archived", async () => {
+	writeClassifierAgentConfig(agentDirectory, { disabledModels: ["faux/listed"] });
+	const { errors, faux, session } = await sessionHarness({ workDirectory, agentDirectory }, { initialModel: "listed" });
+	queueToolRun(faux);
+	await session.prompt("run while listed");
+	const ignoredId = latestToolResultEntryId(session);
+	expect(sideStoreBatches(session)).toEqual([]);
+	expect(contextEdits(session)).toEqual([]);
+
+	await session.setModel(fauxModel(faux, "active"));
+	queueToolRun(faux);
+	await session.prompt("run after activation");
+	const admittedId = latestToolResultEntryId(session);
+
+	expect(errors).toEqual([]);
+	expect(admittedId).not.toBe(ignoredId);
+	expect(
+		sideStoreBatches(session)
+			.flat()
+			.map(({ id }) => id),
+	).toEqual([admittedId]);
+	expect(contextEdits(session).map(({ targetId }) => targetId)).toEqual([admittedId]);
+});
+
+test("switching active before the first prompt admits and settles the first tool run", async () => {
+	writeClassifierAgentConfig(agentDirectory, { disabledModels: ["faux/listed"] });
+	const { errors, faux, session } = await sessionHarness({ workDirectory, agentDirectory }, { initialModel: "listed" });
+	await session.setModel(fauxModel(faux, "active"));
+	queueToolRun(faux);
+	await session.prompt("first run");
+	const id = latestToolResultEntryId(session);
+	expect(errors).toEqual([]);
+	expect(
+		sideStoreBatches(session)
+			.flat()
+			.map((item) => item.id),
+	).toEqual([id]);
+	expect(contextEdits(session).map((edit) => edit.targetId)).toEqual([id]);
+	expect(roundRecords(session)).toHaveLength(1);
+});
+
+test("a switch to a listed model keeps older stubs and does not archive new results", async () => {
+	writeClassifierAgentConfig(agentDirectory, { disabledModels: ["faux/listed"] });
+	const { errors, faux, session } = await sessionHarness({ workDirectory, agentDirectory });
+	queueToolRun(faux);
+	await session.prompt("first active run");
+	const firstId = latestToolResultEntryId(session);
+	await session.setModel(fauxModel(faux, "listed"));
+	queueToolRun(faux);
+	await session.prompt("listed run");
+	const ignoredId = latestToolResultEntryId(session);
+	await session.setModel(fauxModel(faux, "active"));
+	faux.setResponses([fauxAssistantMessage([fauxText("done")], { stopReason: "stop" })]);
+	await session.prompt("active again");
+
+	expect(errors).toEqual([]);
+	expect(
+		sideStoreBatches(session)
+			.flat()
+			.map(({ id }) => id),
+	).toEqual([firstId]);
+	expect(contextEdits(session).map(({ targetId }) => targetId)).toEqual([firstId]);
+	expect(ignoredId).not.toBe(firstId);
+});
+
+test("a retry with the same turn index activates after a listed failed attempt", async () => {
+	writeClassifierAgentConfig(agentDirectory, { disabledModels: ["faux/listed"] });
+	const probe: RecallProbe = { before: [], after: [] };
+	const openings: number[] = [];
+	let provider: FauxProviderHandle;
+	const retrySwitch: InlineExtension = (pi) => {
+		pi.on("turn_start", (event) => {
+			openings.push(event.turnIndex);
+		});
+		pi.on("turn_end", async (event) => {
+			if (event.message.role === "assistant" && event.message.stopReason === "error") {
+				await pi.setModel(fauxModel(provider, "active"));
+			}
+		});
+	};
+	const { errors, faux, session } = await sessionHarness(
+		{ workDirectory, agentDirectory },
+		{
+			beforeTaiknr: [beforeProbe(probe), retrySwitch],
+			afterTaiknr: [afterProbe(probe)],
+			settings: { retry: { enabled: true, maxRetries: 2, baseDelayMs: 0 } },
+		},
+	);
+	provider = faux;
+	queueToolRun(faux);
+	await session.prompt("archive first");
+	const archivedId = latestToolResultEntryId(session);
+	await session.setModel(fauxModel(faux, "listed"));
+	openings.length = 0;
+	probe.before.length = 0;
+	probe.after.length = 0;
+	guard.answer((ids) => Object.fromEntries(ids.map((id) => [id, 0.9])));
+	const calls = guard.requests.length;
+	faux.setResponses([
+		fauxAssistantMessage([fauxText("")], { stopReason: "error", errorMessage: "overloaded" }),
+		fauxAssistantMessage([fauxText("ok")], { stopReason: "stop" }),
+	]);
+
+	await session.prompt("retry and recall");
+
+	expect(errors).toEqual([]);
+	expect(openings).toEqual([0, 0]);
+	expect(probe.before).toHaveLength(2);
+	expect(probe.after[0]).toBe(probe.before[0]);
+	expect(recallBlockOf(snapshot(probe.before[1]), snapshot(probe.after[1]))).toContain(archivedId);
+	expect(guard.requests).toHaveLength(calls + 1);
+	expect(
+		sideStoreBatches(session)
+			.flat()
+			.map(({ id }) => id),
+	).toEqual([archivedId]);
+});
+
+test("a tool continuation archives only its admitted result after a listed turn", async () => {
+	writeClassifierAgentConfig(agentDirectory, { disabledModels: ["faux/listed"] });
+	let provider: FauxProviderHandle;
+	const switchAfterGapTool: InlineExtension = (pi) => {
+		pi.on("turn_end", async (event) => {
+			if (event.toolResults.some(({ toolCallId }) => toolCallId === "gap-tool")) {
+				await pi.setModel(fauxModel(provider, "active"));
+			}
+		});
+	};
+	const { errors, faux, session } = await sessionHarness(
+		{ workDirectory, agentDirectory },
+		{ beforeTaiknr: [switchAfterGapTool] },
+	);
+	provider = faux;
+	queueToolRun(faux);
+	await session.prompt("archive first");
+	const firstId = latestToolResultEntryId(session);
+	const roundsBefore = roundRecords(session).length;
+	await session.setModel(fauxModel(faux, "listed"));
+	faux.setResponses([
+		fauxAssistantMessage([fauxToolCall("big_out", {}, { id: "gap-tool" })], { stopReason: "toolUse" }),
+		fauxAssistantMessage([fauxToolCall("big_out", {}, { id: "admitted-tool" })], { stopReason: "toolUse" }),
+		fauxAssistantMessage([fauxText("done")], { stopReason: "stop" }),
+	]);
+
+	await session.prompt("continue with two tools");
+
+	const branch = session.sessionManager.getBranch();
+	const toolIds = branch.flatMap((entry) =>
+		entry.type === "message" && entry.message.role === "toolResult" ? [entry.id] : [],
+	);
+	const assistantIds = branch.flatMap((entry) =>
+		entry.type === "message" && entry.message.role === "assistant" ? [entry.id] : [],
+	);
+	const predecessors = branch.flatMap((entry) =>
+		entry.type === "custom" && entry.customType === TAIKNR_PREVIOUS_REQUEST_TYPE ? [entry.data] : [],
+	);
+	expect(errors).toEqual([]);
+	expect(toolIds).toHaveLength(3);
+	expect(
+		sideStoreBatches(session)
+			.flat()
+			.map(({ id }) => id),
+	).toEqual([firstId, toolIds[2]]);
+	expect(contextEdits(session).map(({ targetId }) => targetId)).toEqual([firstId, toolIds[2]]);
+	expect(roundRecords(session)).toHaveLength(roundsBefore + 1);
+	expect(predecessors.at(-1)).toMatchObject({ assistantEntryId: assistantIds.at(-1) });
+	expect(assistantIds.at(-1)).not.toBe(assistantIds.at(-3));
+});
+
+test("earlier stubs stay in place through a listed gap and become recallable after reactivation", async () => {
+	writeClassifierAgentConfig(agentDirectory, { disabledModels: ["faux/listed"] });
+	const probe: RecallProbe = { before: [], after: [] };
+	const { errors, faux, session } = await sessionHarness(
+		{ workDirectory, agentDirectory },
+		{ beforeTaiknr: [beforeProbe(probe)], afterTaiknr: [afterProbe(probe)] },
+	);
+	guard.answer((ids) => Object.fromEntries(ids.map((id) => [id, 0.9])));
+	queueToolRun(faux);
+	await session.prompt("archive first");
+	const id = latestToolResultEntryId(session);
+	const edits = contextEdits(session);
+	const calls = guard.requests.length;
+	await session.setModel(fauxModel(faux, "listed"));
+	probe.before.length = 0;
+	probe.after.length = 0;
+	faux.setResponses([fauxAssistantMessage([fauxText("listed answer")], { stopReason: "stop" })]);
+	await session.prompt("listed question");
+	expect(probe.before).toHaveLength(1);
+	expect(probe.after).toEqual(probe.before);
+	expect(probe.after[0]).not.toContain("<recalled_context>");
+	expect(guard.requests).toHaveLength(calls);
+	expect(contextEdits(session)).toEqual(edits);
+	expect(projectedToolResult(session)?.content).toEqual([{ type: "text", text: STUB.replace("{id}", id) }, IMAGE]);
+	await session.setModel(fauxModel(faux, "active"));
+	probe.before.length = 0;
+	probe.after.length = 0;
+	faux.setResponses([fauxAssistantMessage([fauxText("active answer")], { stopReason: "stop" })]);
+	await session.prompt("active question");
+	expect(errors).toEqual([]);
+	expect(guard.requests).toHaveLength(calls + 1);
+	expect(recallBlockOf(snapshot(probe.before[0]), snapshot(probe.after[0]))).toContain(id);
+	expect(contextEdits(session)).toEqual(edits);
+});
+
+test("a staged item and its original blocks survive a listed gap until a later admitted settlement", async () => {
+	writeClassifierAgentConfig(agentDirectory, { disabledModels: ["faux/listed"] });
+	const { errors, faux, session, state } = await sessionHarness(
+		{ workDirectory, agentDirectory },
+		{ abortInTool: true },
+	);
+	faux.setResponses([fauxAssistantMessage([fauxToolCall("big_out", {}, { id: "call-1" })], { stopReason: "toolUse" })]);
+	await session.prompt("stage and abort");
+	const pendingId = latestToolResultEntryId(session);
+	expect(sideStoreBatches(session)).toEqual([]);
+	await session.setModel(fauxModel(faux, "listed"));
+	await session.setModel(fauxModel(faux, "active"));
+	state.abortInTool = false;
+	faux.setResponses([fauxAssistantMessage([fauxText("done")], { stopReason: "stop" })]);
+	await session.prompt("settle later");
+
+	expect(errors).toEqual([]);
+	expect(
+		sideStoreBatches(session)
+			.flat()
+			.map(({ id }) => id),
+	).toEqual([pendingId]);
+	const edit = contextEdits(session).find(({ targetId }) => targetId === pendingId);
+	expect(edit?.replacement?.content).toContainEqual(IMAGE);
+});
 
 test("a settled run stubs its large output, keeps the image and records the item", async () => {
 	const { errors, faux, session } = await sessionHarness({ workDirectory, agentDirectory });
@@ -170,6 +411,22 @@ test("a settled run stubs its large output, keeps the image and records the item
 		replacement: { content: [{ type: "text", text: STUB.replace("{id}", id) }, IMAGE] },
 	});
 	expect(projectedToolResult(session)?.content).toEqual([{ type: "text", text: STUB.replace("{id}", id) }, IMAGE]);
+});
+
+test("the persisted round contains only deltas and path, never the raw output or stub", async () => {
+	const { errors, faux, session } = await sessionHarness({ workDirectory, agentDirectory });
+	queueToolRun(faux);
+	await session.prompt("archive first");
+	const branch = session.sessionManager.getBranch();
+	const raw = branch.find((entry) => entry.type === "message" && entry.message.role === "toolResult");
+	const id = latestToolResultEntryId(session);
+	const records = roundRecords(session);
+	expect(errors).toEqual([]);
+	expect(JSON.stringify(raw)).toContain(BIG_TEXT);
+	expect(records).toHaveLength(1);
+	expect(Object.keys(records[0] as object).sort()).toEqual(["deltas", "path"]);
+	expect(JSON.stringify(records[0])).not.toContain(BIG_TEXT);
+	expect(JSON.stringify(records[0])).not.toContain(STUB.replace("{id}", id));
 });
 
 test("a settled run in a session with no display installed appends exactly one round record", async () => {
@@ -330,6 +587,105 @@ test("a compaction keeps the side-store entry it carried before the kept range",
 	expect(sideStoreIndex).toBeGreaterThanOrEqual(0);
 	expect(sideStoreIndex).toBeLessThan(firstKeptIndex);
 	expect(sideStoreBatches(session)).toHaveLength(1);
+});
+
+test("a listed compaction refreshes marked figures and the retained item remains recallable", async () => {
+	writeClassifierAgentConfig(agentDirectory, { disabledModels: ["faux/listed"] });
+	const probe: RecallProbe = { before: [], after: [] };
+	const { bus, session } = busSession({
+		beforeTaiknr: [beforeProbe(probe)],
+		afterTaiknr: [afterProbe(probe)],
+		settings: { compaction: { enabled: false, keepRecentTokens: 0 } },
+	});
+	const harness = await session;
+	await runTwoPrompts(harness);
+	const id = latestToolResultEntryId(harness.session);
+	expect(Number(lastPush(bus)?.tokensHeldBackTurn)).toBeGreaterThan(0);
+	await harness.session.setModel(fauxModel(harness.faux, "listed"));
+	const updates = bus.updates.length;
+	harness.faux.setResponses([
+		fauxAssistantMessage([fauxText("history summary")], { stopReason: "stop" }),
+		fauxAssistantMessage([fauxText("turn prefix summary")], { stopReason: "stop" }),
+	]);
+	await harness.session.compact();
+	expect(bus.updates).toHaveLength(updates);
+	const branch = harness.session.sessionManager.getBranch();
+	const compaction = branch.findLast((entry) => entry.type === "compaction");
+	if (compaction?.type !== "compaction") throw new Error("expected compaction");
+	expect(positionOf(branch, id)).toBeLessThan(positionOf(branch, compaction.firstKeptEntryId));
+	await harness.session.setModel(fauxModel(harness.faux, "active"));
+	expect(lastPush(bus)?.contextTokens).toBe(piEstimateAt(branch, compaction.id));
+	expect(lastPush(bus)?.pendingArchive).toBe(0);
+	expect(postedItems(bus)).toBe(1);
+	guard.answer((ids) => Object.fromEntries(ids.map((itemId) => [itemId, 0.9])));
+	const calls = guard.requests.length;
+	probe.before.length = 0;
+	probe.after.length = 0;
+	harness.faux.setResponses([fauxAssistantMessage([fauxText("done")], { stopReason: "stop" })]);
+	await harness.session.prompt("recall after compaction");
+	expect(harness.errors).toEqual([]);
+	expect(guard.requests).toHaveLength(calls + 1);
+	expect(Object.keys(guard.requests.at(-1)?.body.questions ?? {})).toContain(id);
+	const block = recallBlockOf(snapshot(probe.before[0]), snapshot(probe.after[0]));
+	expect(block).toContain(id);
+	expect(block).toContain(BIG_TEXT);
+});
+
+test("a listed tree jump refreshes the target archive on reactivation", async () => {
+	writeClassifierAgentConfig(agentDirectory, { disabledModels: ["faux/listed"] });
+	const { bus, session } = busSession();
+	const { errors, faux, session: agent } = await session;
+	queueToolRun(faux);
+	await agent.prompt("archive first");
+	const id = latestToolResultEntryId(agent);
+	expect(postedItems(bus)).toBe(1);
+	await agent.setModel(fauxModel(faux, "listed"));
+	const updates = bus.updates.length;
+	await agent.navigateTree(id, { summarize: false });
+	expect(bus.updates).toHaveLength(updates);
+	expect(projectedToolResult(agent)?.content).toEqual([{ type: "text", text: BIG_TEXT }, IMAGE]);
+	await agent.setModel(fauxModel(faux, "active"));
+	expect(errors).toEqual([]);
+	expect(postedItems(bus)).toBe(0);
+	expect(sideStoreBatches(agent)).toEqual([]);
+});
+
+test("a cancelled compaction leaves the archive eligible and emits no successful compact push", async () => {
+	const probe: RecallProbe = { before: [], after: [] };
+	const cancel: InlineExtension = (pi) => {
+		pi.on("session_before_compact", () => ({ cancel: true }));
+	};
+	const { bus, session } = busSession({
+		beforeTaiknr: [beforeProbe(probe), cancel],
+		afterTaiknr: [afterProbe(probe)],
+		settings: { compaction: { enabled: false, keepRecentTokens: 0 } },
+	});
+	const harness = await session;
+	await runTwoPrompts(harness);
+	const id = latestToolResultEntryId(harness.session);
+	const before = harness.session.sessionManager.getBranch();
+	const markers = logOf(bus).filter((entry) => entry.kind === "marker" && entry.event === "session_compact").length;
+	const updates = bus.updates.length;
+	harness.faux.setResponses([
+		fauxAssistantMessage([fauxText("history summary")], { stopReason: "stop" }),
+		fauxAssistantMessage([fauxText("turn prefix summary")], { stopReason: "stop" }),
+	]);
+	await expect(harness.session.compact()).rejects.toThrow("Compaction cancelled");
+	expect(harness.session.sessionManager.getBranch()).toEqual(before);
+	expect(logOf(bus).filter((entry) => entry.kind === "marker" && entry.event === "session_compact")).toHaveLength(
+		markers,
+	);
+	expect(bus.updates).toHaveLength(updates);
+	guard.answer((ids) => Object.fromEntries(ids.map((itemId) => [itemId, 0.9])));
+	const calls = guard.requests.length;
+	probe.before.length = 0;
+	probe.after.length = 0;
+	harness.faux.setResponses([fauxAssistantMessage([fauxText("done")], { stopReason: "stop" })]);
+	await harness.session.prompt("recall after cancellation");
+	expect(harness.errors).toEqual([]);
+	expect(guard.requests).toHaveLength(calls + 1);
+	expect(Object.keys(guard.requests.at(-1)?.body.questions ?? {})).toContain(id);
+	expect(recallBlockOf(snapshot(probe.before[0]), snapshot(probe.after[0]))).toContain(BIG_TEXT);
 });
 
 test("a trusted project file that turns taiknr off leaves the output raw", async () => {
@@ -867,6 +1223,45 @@ test("with the instruments switch off nothing crosses the bus, and recall still 
 	expect(guard.requests.length).toBeGreaterThan(calls);
 	expect(bus.registrations).toEqual([]);
 	expect(bus.updates).toEqual([]);
+});
+
+test("publishing on and off archive, hydrate, and recall the same item with equal measurement metadata", async () => {
+	const metadata: unknown[] = [];
+	for (const jeffersonInstruments of [true, false]) {
+		writeClassifierAgentConfig(agentDirectory, { jeffersonInstruments, disabledModels: ["faux/listed"] });
+		const probe: RecallProbe = { before: [], after: [] };
+		const { errors, faux, session } = await sessionHarness(
+			{ workDirectory, agentDirectory },
+			{ beforeTaiknr: [beforeProbe(probe)], afterTaiknr: [afterProbe(probe)] },
+		);
+		queueToolRun(faux);
+		await session.prompt("archive");
+		const id = latestToolResultEntryId(session);
+		const batch = sideStoreBatches(session).flat();
+		expect(batch).toHaveLength(1);
+		expect(batch[0].id).toBe(id);
+		expect(contextEdits(session).map(({ targetId }) => targetId)).toEqual([id]);
+		expect(roundRecords(session)).toHaveLength(1);
+		const { outputSize, stubSize, measured, cacheWriteCost, stubbedAtTurn } = batch[0];
+		metadata.push({ outputSize, stubSize, measured, cacheWriteCost, stubbedAtTurn });
+		await session.setModel(fauxModel(faux, "listed"));
+		await session.setModel(fauxModel(faux, "active"));
+		guard.answer((ids) => Object.fromEntries(ids.map((itemId) => [itemId, 0.9])));
+		const calls = guard.requests.length;
+		probe.before.length = 0;
+		probe.after.length = 0;
+		faux.setResponses([fauxAssistantMessage([fauxText("done")], { stopReason: "stop" })]);
+		await session.prompt("recall");
+		expect(errors).toEqual([]);
+		expect(guard.requests).toHaveLength(calls + 1);
+		expect(recallBlockOf(snapshot(probe.before[0]), snapshot(probe.after[0]))).toContain(id);
+		expect(
+			readArchiveBatchesFromBranch(session.sessionManager.getBranch())
+				.flat()
+				.map((entry) => entry.id),
+		).toEqual([id]);
+	}
+	expect(metadata[1]).toEqual(metadata[0]);
 });
 
 test("the same flow with the switch on publishes the registration and the recall ids", async () => {

@@ -43,7 +43,9 @@ export function createPiJevScorerAdapter(
 ): RelevanceScorer {
 	const estimator = createPiSizeEstimatorAdapter();
 	return {
-		async score(request, _signal?: AbortSignal): Promise<RelevanceScore[] | undefined> {
+		async score(request, callerSignal?: AbortSignal): Promise<RelevanceScore[] | undefined> {
+			const piSignal = ctx.signal;
+			if (callerSignal?.aborted === true || piSignal?.aborted === true) return undefined;
 			// The catalog lookup is the one place the configured pair is resolved: no other model is asked.
 			const model = ctx.modelRegistry.findOfType(
 				"classifier",
@@ -60,13 +62,18 @@ export function createPiJevScorerAdapter(
 			const ids = request.items.map(({ id }) => id);
 			const started = Date.now();
 			const controller = new AbortController();
-			const signal = ctx.signal === undefined ? controller.signal : AbortSignal.any([ctx.signal, controller.signal]);
-			const cancelled = () => ctx.signal?.aborted === true;
+			const signal = AbortSignal.any([
+				controller.signal,
+				...(piSignal === undefined ? [] : [piSignal]),
+				...(callerSignal === undefined ? [] : [callerSignal]),
+			]);
+			const cancelled = () => piSignal?.aborted === true || callerSignal?.aborted === true;
 			const probabilities = new Map<string, number>();
 			let spend = 0;
 			let unpricedCalls = 0;
 			const unreportedCalls: UnreportedCall[] = [];
 			let failure: string | undefined;
+			let thrown: { cause: unknown } | undefined;
 
 			observer?.started(ids.length);
 
@@ -76,57 +83,66 @@ export function createPiJevScorerAdapter(
 					failure ??= notice(config, DEADLINE, "classifierTimeoutMs");
 					return;
 				}
-				const result = await ctx.modelRegistry.classify(model, chunk, {
-					signal,
-					timeoutMs: remaining,
-					maxRetries: 0,
-				});
-				// Every dispatched chunk's result goes through the three-way rule, so a reported call's cost,
-				// an unpriced call's count and an unreported call's size are each counted once.
-				const accounting = callAccounting(result.usage === undefined ? undefined : toDomainUsage(result.usage));
-				if (accounting.kind === "reported") spend += accounting.costDollars;
-				else if (accounting.kind === "unpriced") unpricedCalls += 1;
-				else {
-					unreportedCalls.push({
-						sentSize: estimator.estimate(JSON.stringify(chunk)),
-						provider: config.defaultDecisionModelProvider,
-						model: config.defaultDecisionModel,
-						kind: "classifier",
+				// An attempted call is unreported until its result says otherwise.
+				let accounting = callAccounting(undefined);
+				try {
+					const result = await ctx.modelRegistry.classify(model, chunk, {
+						signal,
+						timeoutMs: remaining,
+						maxRetries: 0,
 					});
-				}
-				// A caller's cancel and the adapter's own abort both arrive as an aborted result; the
-				// caller's cancel is read from `ctx.signal` after every started call settles.
-				if (result.stopReason === "aborted") return;
-				if (result.stopReason !== "stop") {
-					const reason =
-						result.errorMessage === undefined || result.errorMessage.length === 0 ? NO_MESSAGE : result.errorMessage;
-					const elapsed = Date.now() - started;
-					const field =
-						elapsed >= config.classifierTimeoutMs - 1 ? "classifierTimeoutMs" : "defaultDecisionModelProvider";
-					failure ??= notice(config, reason, field);
-					controller.abort();
-					return;
-				}
-				const asked = Object.keys(chunk.questions);
-				for (const id of asked) {
-					const problem = answerProblem(result.answers[id], id);
-					if (problem !== undefined) {
-						failure ??= notice(config, problem, "defaultDecisionModel");
+					accounting = callAccounting(result.usage === undefined ? undefined : toDomainUsage(result.usage));
+					// An external cancel and the adapter's own abort both arrive as an aborted result; external
+					// cancellation is read from the captured Pi and caller signals after started calls settle.
+					if (result.stopReason === "aborted") return;
+					if (result.stopReason !== "stop") {
+						const reason =
+							result.errorMessage === undefined || result.errorMessage.length === 0 ? NO_MESSAGE : result.errorMessage;
+						const elapsed = Date.now() - started;
+						const field =
+							elapsed >= config.classifierTimeoutMs - 1 ? "classifierTimeoutMs" : "defaultDecisionModelProvider";
+						failure ??= notice(config, reason, field);
 						controller.abort();
 						return;
 					}
-				}
-				for (const id of asked) {
-					probabilities.set(id, (result.answers[id] as { probability: number }).probability);
+					const asked = Object.keys(chunk.questions);
+					for (const id of asked) {
+						const problem = answerProblem(result.answers[id], id);
+						if (problem !== undefined) {
+							failure ??= notice(config, problem, "defaultDecisionModel");
+							controller.abort();
+							return;
+						}
+					}
+					for (const id of asked) {
+						probabilities.set(id, (result.answers[id] as { probability: number }).probability);
+					}
+				} finally {
+					if (accounting.kind === "reported") spend += accounting.costDollars;
+					else if (accounting.kind === "unpriced") unpricedCalls += 1;
+					else {
+						unreportedCalls.push({
+							sentSize: estimator.estimate(JSON.stringify(chunk)),
+							provider: config.defaultDecisionModelProvider,
+							model: config.defaultDecisionModel,
+							kind: "classifier",
+						});
+					}
 				}
 			};
 
 			let next = 0;
 			const worker = async (): Promise<void> => {
-				while (failure === undefined && !cancelled() && next < chunks.length) {
+				while (failure === undefined && thrown === undefined && !cancelled() && next < chunks.length) {
 					const chunk = chunks[next];
 					next += 1;
-					await runChunk(chunk);
+					try {
+						await runChunk(chunk);
+					} catch (cause) {
+						if (failure === undefined) thrown ??= { cause };
+						controller.abort();
+						return;
+					}
 				}
 			};
 			try {
@@ -138,6 +154,7 @@ export function createPiJevScorerAdapter(
 
 			// A caller's cancel wins: nothing recalled, no notice, and no partial merge.
 			if (cancelled()) return undefined;
+			if (thrown !== undefined) throw thrown.cause;
 			if (failure !== undefined) throw new Error(failure);
 
 			return ids.flatMap((id) => {

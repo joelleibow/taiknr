@@ -35,7 +35,7 @@ function recordingSummary() {
 	const cancels: number[] = [];
 	const summary: ConversationSummaryState = {
 		current: () => undefined,
-		write: async () => "stored",
+		write: async () => ({ outcome: "failed", text: undefined, canCommit: () => false, complete: () => {} }),
 		cancel: () => {
 			cancels.push(1);
 		},
@@ -134,9 +134,10 @@ test("the cancel ends the summary's write in flight", async () => {
 			new Promise<string | undefined>((_resolve, reject) => {
 				signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
 			}),
+		() => true,
 	);
 
 	fire([SYSTEM, prompt("why?")]);
 
-	await expect(write).resolves.toBe("cancelled");
+	await expect(write).resolves.toMatchObject({ outcome: "cancelled" });
 });

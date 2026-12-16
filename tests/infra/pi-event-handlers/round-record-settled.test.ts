@@ -45,8 +45,13 @@ function harness(options: { enabled?: boolean; state?: typeof ACCRUED; previousR
 
 	registerRoundRecordSettledHandler(createGatedPi(fake.pi, session), { conversation });
 
-	const fire = (aborted = false) =>
-		fake.registered[0].handler({ type: "agent_settled", aborted }, createContextStub({ cwd: "/work", trusted: false }));
+	const fire = (aborted = false) => {
+		session.openTurn();
+		session.closeTurn();
+		const delivery = { type: "agent_settled", aborted };
+		session.claimSettled(delivery);
+		return fake.registered[0].handler(delivery, createContextStub({ cwd: "/work", trusted: false }));
+	};
 
 	return { fake, session, conversation, fire };
 }

@@ -35,11 +35,11 @@ test("a new key empties the round's recalled ids", () => {
 
 test("a new key cancels the summary in flight", async () => {
 	const { conversation, summary } = deps();
-	const pending = summary.write("r1", abortable());
+	const pending = summary.write("r1", abortable(), () => true);
 
 	openRound({ promptKey: "k1" }, { conversation, summary });
 
-	await expect(pending).resolves.toBe("cancelled");
+	await expect(pending).resolves.toMatchObject({ outcome: "cancelled" });
 	expect(summary.current()).toBeUndefined();
 });
 
@@ -48,9 +48,14 @@ test("the same key changes nothing and leaves the summary in flight alone", asyn
 	conversation.update((state) => ({ ...state, openingKey: "k1", roundRecalledIds: ["a1"] }));
 	let outcome: string | undefined;
 	const pending = summary
-		.write("r1", async () => "the summary")
+		.write(
+			"r1",
+			async () => "the summary",
+			() => true,
+		)
 		.then((result) => {
-			outcome = result;
+			outcome = result.outcome;
+			result.complete(true);
 		});
 
 	openRound({ promptKey: "k1" }, { conversation, summary });
@@ -60,6 +65,15 @@ test("the same key changes nothing and leaves the summary in flight alone", asyn
 	await pending;
 	expect(outcome).toBe("stored");
 	expect(summary.current()).toEqual({ key: "r1", text: "the summary" });
+});
+
+test("the same prompt text with a newly visible timestamp opens a new round", () => {
+	const { conversation, summary } = deps();
+	conversation.update((state) => ({ ...state, openingKey: "1000|same", roundRecalledIds: ["a1"] }));
+	openRound({ promptKey: "2000|same" }, { conversation, summary });
+
+	expect(conversation.current().openingKey).toBe("2000|same");
+	expect(conversation.current().roundRecalledIds).toEqual([]);
 });
 
 test("a steer mid-round opens a new round", () => {
@@ -74,12 +88,12 @@ test("a steer mid-round opens a new round", () => {
 test("a follow-up that becomes the latest user message opens a new round", async () => {
 	const { conversation, summary } = deps();
 	openRound({ promptKey: "k1" }, { conversation, summary });
-	const pending = summary.write("r1", abortable());
+	const pending = summary.write("r1", abortable(), () => true);
 
 	openRound({ promptKey: "k2" }, { conversation, summary });
 
 	expect(conversation.current().openingKey).toBe("k2");
-	await expect(pending).resolves.toBe("cancelled");
+	await expect(pending).resolves.toMatchObject({ outcome: "cancelled" });
 	expect(summary.current()).toBeUndefined();
 });
 

@@ -61,10 +61,11 @@ export async function sessionHarness(
 		afterTaiknr?: InlineExtension[];
 		settings?: Parameters<typeof SettingsManager.inMemory>[0];
 		projectTrusted?: boolean;
+		initialModel?: "active" | "listed";
 	} = {},
 ): Promise<Harness> {
 	const state: { session?: AgentSession; abortInTool: boolean } = { abortInTool: options.abortInTool ?? false };
-	const faux = fauxProvider();
+	const faux = fauxProvider({ models: [{ id: "active" }, { id: "listed" }] });
 	const modelRuntime = await ModelRuntime.create({
 		authPath: join(directories.agentDirectory, "auth.json"),
 		modelsPath: null,
@@ -98,7 +99,7 @@ export async function sessionHarness(
 		cwd: directories.workDirectory,
 		agentDir: directories.agentDirectory,
 		modelRuntime,
-		model: faux.getModel(),
+		model: faux.getModel(options.initialModel ?? "active"),
 		settingsManager,
 		resourceLoader,
 		sessionManager: SessionManager.inMemory(directories.workDirectory),

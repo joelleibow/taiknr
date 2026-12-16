@@ -1,11 +1,11 @@
-import type { ConversationSummaryState, SummaryWriteOutcome } from "../../use-cases/ports.js";
+import type { ConversationSummaryState, SummaryPreparation } from "../../use-cases/ports.js";
 
 /**
  * One session's summary: `{ key, text }` where the key is the entry id the summary was written for.
  * A write clears the summary when it fires; a newer write ends the older one as superseded; a cancel
  * ends the newest one as cancelled; a shutdown ends whatever is in flight as shutdown; and a producer
- * that answers with no text leaves the write failed. `restore` replaces the text the state holds and
- * leaves a write in flight alone, so that write stores its own result when it completes. The state is
+ * that answers with no text leaves the write failed. `restore` replaces or clears the text and
+ * leaves a write in flight alone; its prepared result remains private until committed. The state is
  * per factory call, so nothing is persisted.
  */
 export function createConversationSummaryState(): ConversationSummaryState {
@@ -20,7 +20,7 @@ export function createConversationSummaryState(): ConversationSummaryState {
 	return {
 		current: () => stored,
 
-		async write(key, produce): Promise<SummaryWriteOutcome> {
+		async write(key, produce, authorized): Promise<SummaryPreparation> {
 			inFlight?.abort();
 			const controller = new AbortController();
 			inFlight = controller;
@@ -34,12 +34,28 @@ export function createConversationSummaryState(): ConversationSummaryState {
 				// A rejecting producer leaves no summary and never rejects this write.
 				text = undefined;
 			}
-			if (closed) return "shutdown";
-			if (cancelled === ticket) return "cancelled";
-			if (ticket !== newest) return "superseded";
-			if (text === undefined) return "failed";
-			stored = { key, text };
-			return "stored";
+			const outcome = closed
+				? "shutdown"
+				: cancelled === ticket
+					? "cancelled"
+					: ticket !== newest
+						? "superseded"
+						: text === undefined
+							? "failed"
+							: "stored";
+			let completed = false;
+			const preparedText = text;
+			const canCommit = () => !completed && !closed && cancelled !== ticket && newest === ticket && authorized();
+			return {
+				outcome,
+				text: preparedText,
+				canCommit,
+				complete(committed) {
+					if (committed && outcome === "stored" && preparedText !== undefined && canCommit())
+						stored = { key, text: preparedText };
+					completed = true;
+				},
+			};
 		},
 
 		cancel() {
@@ -47,8 +63,8 @@ export function createConversationSummaryState(): ConversationSummaryState {
 			inFlight?.abort();
 		},
 
-		restore(key, text) {
-			stored = { key, text };
+		restore(key?: string, text?: string) {
+			stored = key === undefined || text === undefined ? undefined : { key, text };
 		},
 
 		shutdown() {

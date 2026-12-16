@@ -11,6 +11,7 @@ import { createConversationStateHolder } from "../../../src/app/extension/conver
 import { createConversationSummaryState } from "../../../src/app/extension/conversation-summary-state.js";
 import { createDisplayHolder } from "../../../src/app/extension/display-holder.js";
 import { createGatedPi } from "../../../src/app/extension/handler-gate.js";
+import { createSessionActivation } from "../../../src/app/extension/session-activation.js";
 import { createSessionConfig } from "../../../src/config/session-config.js";
 import { DEFAULT_TAIKNR_CONFIG, type TaiknrConfig } from "../../../src/config/taiknr-config.js";
 import type { ArchivedItem } from "../../../src/domain/archived-output.js";
@@ -19,7 +20,9 @@ import { taskText } from "../../../src/infra/adapters/jev-scoring-request.js";
 import { InMemoryArchiveStore, TAIKNR_SIDE_STORE_TYPE } from "../../../src/infra/adapters/pi-archive-adapter.js";
 import { registerContextHandler } from "../../../src/infra/pi-event-handlers/context.js";
 import { registerConversationSummarySettledHandler } from "../../../src/infra/pi-event-handlers/conversation-summary-settled.js";
+import { registerPayloadCacheCommitHandler } from "../../../src/infra/pi-event-handlers/payload-cache-commit.js";
 import type { PayloadCacheState } from "../../../src/use-cases/payload-cache.js";
+import { indicatorPush } from "../../../src/use-cases/publish-figures.js";
 import type { RecallCache } from "../../../src/use-cases/recall-relevant-context.js";
 import { createContextStub, createFakePi } from "../../support/fake-pi.js";
 import {
@@ -143,10 +146,10 @@ function harness(options: HarnessOptions = {}) {
 	};
 	registerContextHandler(createGatedPi(fake.pi, session), {
 		config: session,
+		activation: createSessionActivation(session, () => {}, indicatorPush(displays)),
+		captureConversation: () => conversation,
 		store,
 		recallCache,
-		conversation,
-		displays,
 		payloadCache,
 		summary,
 	});
@@ -194,6 +197,118 @@ function harness(options: HarnessOptions = {}) {
 		summarizer,
 	};
 }
+
+test.each([false, true])("a late invalid scoring cost warns only while authorized (revoked=%s)", async (revoked) => {
+	let answer: ((result: unknown) => void) | undefined;
+	let request: unknown;
+	const test_ = harness({
+		config: { disabledModels: ["p/listed"] },
+		classify: (_model, input) => {
+			request = input;
+			return new Promise((resolve) => {
+				answer = resolve;
+			});
+		},
+	});
+	const notices: string[] = [];
+	const pending = test_.fire(test_.context(notices), [prompt("why?")]);
+	if (revoked) {
+		const listed = { provider: "p", id: "listed" };
+		test_.session.select(listed, listed);
+	}
+	answer?.({
+		...answered(request),
+		usage: {
+			input: 0,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 0,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: -1 },
+		},
+	});
+	await pending;
+	if (revoked) expect(notices).toEqual([]);
+	else {
+		expect(notices).toHaveLength(1);
+		expect(notices[0]).toContain("source=scoringEnd");
+	}
+});
+
+test("a rejected classifier after revocation produces no block, cache, request facts or notice", async () => {
+	let reject: ((reason: Error) => void) | undefined;
+	const test_ = harness({
+		config: { disabledModels: ["p/listed"] },
+		classify: () =>
+			new Promise((_resolve, fail) => {
+				reject = fail;
+			}),
+	});
+	const notices: string[] = [];
+	const pending = test_.fire(test_.context(notices), [prompt("why?")]);
+	const listed = { provider: "p", id: "listed" };
+	test_.session.select(listed, listed);
+	reject?.(new Error("late failure"));
+	const result = await pending;
+
+	expect(result).toBeUndefined();
+	expect(test_.recallCache).toEqual({ lastPromptKey: "", lastScoredIds: [], lastRecalledIds: [] });
+	expect(test_.conversation.current().requestRecalledIds).toEqual([]);
+	expect(test_.payloadCache.recallBlock).toBeNull();
+	expect(notices).toEqual([]);
+});
+
+test("a cancelled same-key scoring is retried while a completed decision is reused", async () => {
+	let answer: ((result: ReturnType<typeof answered>) => void) | undefined;
+	let firstRequest: unknown;
+	let calls = 0;
+	const test_ = harness({
+		config: { disabledModels: ["p/listed"] },
+		classify: (_model, request) => {
+			calls++;
+			if (calls === 1) {
+				firstRequest = request;
+				return new Promise((resolve) => {
+					answer = resolve;
+				});
+			}
+			return Promise.resolve(answered(request));
+		},
+	});
+	const messages: Messages = [prompt("why?")];
+	const first = test_.fire(test_.context(), messages);
+	const listed = { provider: "p", id: "listed" };
+	const active = { provider: "p", id: "active" };
+	test_.session.select(listed, listed);
+	answer?.(answered(firstRequest));
+	expect(await first).toBeUndefined();
+	expect(test_.recallCache.lastPromptKey).toBe("");
+	test_.session.select(active, active, listed);
+	test_.session.commitActivation(test_.session.activationCandidate);
+	const second = await test_.fire(test_.context(), messages);
+	const third = await test_.fire(test_.context(), messages);
+
+	expect(appendedBlockText(second, 0)).toContain(test_.item.id);
+	expect(appendedBlockText(third, 0)).toContain(test_.item.id);
+	expect(test_.classify).toHaveBeenCalledTimes(2);
+});
+
+test("a revoked cache-hit continuation cannot append or report its old decision", async () => {
+	const test_ = harness({ config: { disabledModels: ["p/listed"] } });
+	const messages: Messages = [prompt("why?")];
+	const first = await test_.fire(test_.context(), messages);
+	expect(appendedBlockText(first, 0)).toContain(test_.item.id);
+	const before = test_.conversation.current();
+	const pending = test_.fire(test_.context(), messages);
+	const listed = { provider: "p", id: "listed" };
+	test_.session.select(listed, listed);
+	const result = await pending;
+
+	expect(result).toBeUndefined();
+	expect(test_.conversation.current()).toBe(before);
+	expect(test_.payloadCache.recallBlock).toBeNull();
+	expect(test_.classify).toHaveBeenCalledTimes(1);
+});
 
 /** The text of the block a result appends to the message at `index`, or `undefined` when none. */
 function appendedBlockText(result: unknown, index: number): string | undefined {
@@ -491,6 +606,98 @@ test("cell (a) carries the block this request built, and is cleared at every con
 	expect(payloadCache.recallBlock).toBe(block);
 });
 
+test.each([
+	["ordinary", [prompt("why?")], 200_000],
+	["no prompt", [CUSTOM], 200_000],
+	["zero budget", [prompt("why?")], 1],
+] as const)(
+	"a new %s request clears pending placement but retains the committed carrier",
+	async (_case, messages, window) => {
+		const { fake, session, payloadCache, fire, context, item } = harness();
+		const carrier = { index: 0, fingerprint: "committed", block: "previous" };
+		const pending = { index: 1, fingerprint: "pending", block: "old" };
+		const placement = { carrierRead: "old", block: "cached" as const };
+		Object.assign(payloadCache, {
+			recallBlock: "old",
+			carrier,
+			nextCarrier: pending,
+			applied: placement,
+			responsePlacement: placement,
+		});
+		registerPayloadCacheCommitHandler(createGatedPi(fake.pi, session), payloadCache);
+
+		const request = fire(context([], window), [...messages]);
+		expect(payloadCache).toEqual({
+			recallBlock: null,
+			carrier,
+			nextCarrier: null,
+			applied: null,
+			responsePlacement: null,
+		});
+		await request;
+		expect(payloadCache).toEqual({
+			recallBlock: _case === "ordinary" ? formatRecalledContext([item]) : null,
+			carrier,
+			nextCarrier: null,
+			applied: null,
+			responsePlacement: null,
+		});
+
+		const commit = fake.registered.find(({ event }) => event === "message_end");
+		if (commit === undefined) throw new Error("missing message_end handler");
+		commit.handler(
+			{
+				type: "message_end",
+				message: {
+					role: "assistant",
+					content: [],
+					stopReason: "aborted",
+					usage: {
+						input: 0,
+						output: 0,
+						cacheRead: 0,
+						cacheWrite: 0,
+						totalTokens: 0,
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+					},
+				},
+			},
+			context(),
+		);
+		expect(payloadCache.responsePlacement).toBeNull();
+		expect(payloadCache.carrier).toEqual(carrier);
+	},
+);
+
+test("an assistant without a payload callback cannot copy the prior request's placement", async () => {
+	const { fake, session, payloadCache, fire, context } = harness();
+	payloadCache.applied = { carrierRead: "old", block: "cached" };
+	registerPayloadCacheCommitHandler(createGatedPi(fake.pi, session), payloadCache);
+	await fire(context(), [CUSTOM]);
+	const commit = fake.registered.find(({ event }) => event === "message_end");
+	if (commit === undefined) throw new Error("missing message_end handler");
+	commit.handler(
+		{
+			type: "message_end",
+			message: {
+				role: "assistant",
+				content: [],
+				stopReason: "aborted",
+				usage: {
+					input: 0,
+					output: 0,
+					cacheRead: 0,
+					cacheWrite: 0,
+					totalTokens: 0,
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+				},
+			},
+		},
+		context(),
+	);
+	expect(payloadCache.responsePlacement).toBeNull();
+});
+
 test("a request recall answers nothing for leaves cell (a) empty", async () => {
 	const { fire, context, payloadCache } = harness({ config: { decisionThreshold: 0.95 } });
 
@@ -520,7 +727,13 @@ test("X1: a summary keyed on the newest assistant entry before the last user mes
 	const { fire, context, manager, summary, classify } = harness();
 	const assistantId = appendAssistant(manager);
 	appendUser(manager);
-	await summary.write(assistantId, async () => "Goal: g");
+	(
+		await summary.write(
+			assistantId,
+			async () => "Goal: g",
+			() => true,
+		)
+	).complete(true);
 
 	await fire(context(), [prompt("why?")]);
 
@@ -532,7 +745,13 @@ test("X2: a summary written for another entry is not carried", async () => {
 	const older = appendAssistant(manager);
 	appendAssistant(manager);
 	appendUser(manager);
-	await summary.write(older, async () => "Goal: g");
+	(
+		await summary.write(
+			older,
+			async () => "Goal: g",
+			() => true,
+		)
+	).complete(true);
 
 	await fire(context(), [prompt("why?")]);
 
@@ -552,7 +771,13 @@ test("X3: no summary on either side gives the no-summary default, and building t
 test("X4: a stored summary is never used with no assistant entry to match", async () => {
 	const { fire, context, manager, summary, classify } = harness();
 	appendUser(manager);
-	await summary.write("e-none", async () => "Goal: g");
+	(
+		await summary.write(
+			"e-none",
+			async () => "Goal: g",
+			() => true,
+		)
+	).complete(true);
 
 	await fire(context(), [prompt("why?")]);
 
@@ -563,7 +788,13 @@ test("X5: a summary keyed on an assistant entry after the current message is not
 	const { fire, context, manager, summary, classify } = harness();
 	appendUser(manager);
 	const later = appendAssistant(manager);
-	await summary.write(later, async () => "Goal: g");
+	(
+		await summary.write(
+			later,
+			async () => "Goal: g",
+			() => true,
+		)
+	).complete(true);
 
 	await fire(context(), [prompt("why?")]);
 
@@ -582,15 +813,17 @@ test("H9: a summarizer failure and a classifier failure each show their own sing
 		},
 		classify: async () => ({ stopReason: "error", errorMessage: "boom", answers: {} }),
 	});
-	registerConversationSummarySettledHandler(createGatedPi(fake.pi, session), {
+	registerConversationSummarySettledHandler(createGatedPi(fake.pi, session, "settled-producer"), {
 		config: session,
 		summary,
-		conversation,
+		captureConversation: () => conversation,
 	});
 
 	appendAssistant(manager);
 	const notices: string[] = [];
 	const settled = fake.registered.find(({ event }) => event === "agent_settled");
+	session.openTurn();
+	session.closeTurn();
 	settled?.handler({ type: "agent_settled", aborted: false }, context(notices));
 	await vi.waitFor(() => expect(notices).toHaveLength(1));
 	expect(notices[0]).toContain("conversationSummaryProvider");

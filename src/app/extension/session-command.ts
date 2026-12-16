@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import type { SessionConfig } from "../../config/session-config.js";
+import type { ActivationDecision, SessionConfig } from "../../config/session-config.js";
 import { CONFIG_FILE_NAME } from "../../config/taiknr-config.js";
 import { readFigureReadings } from "../../infra/adapters/pi-figure-readings.js";
 import { createPiPricingAdapter } from "../../infra/adapters/pi-pricing-adapter.js";
@@ -53,16 +53,36 @@ function renderReport(report: SessionReport): string {
 	].join("\n");
 }
 
-/** The line that answers a session whose config is not ready, naming what to fix. */
-function inactiveLine(session: SessionConfig): string {
-	const state = session.state;
-	if (state.status === "rejected") {
-		return `taiknr is not active: ${state.error.message}. Fix ${CONFIG_FILE_NAME} and start a new session.`;
+/** The status line for a session that cannot currently enter operational work. */
+function inactiveLine(decision: ActivationDecision): string {
+	switch (decision.status) {
+		case "unresolved":
+			return "taiknr is not active: its configuration has not loaded yet. Start a session and run /taiknr session again.";
+		case "rejected":
+			return `taiknr is not active: ${decision.error.message}. Fix ${CONFIG_FILE_NAME} and start a new session.`;
+		case "global-off":
+			return `taiknr is not active: enabled is false. Check the effective enabled setting in ${CONFIG_FILE_NAME} and run /reload when idle.`;
+		case "restore-failed": {
+			const listed =
+				decision.listed && decision.selection !== undefined
+					? ` ${decision.selection.provider}/${decision.selection.id} is also listed in disabledModels.`
+					: "";
+			return `taiknr is not active: conversation restore failed.${listed} Check the extension error and run /reload when idle or start a new session.`;
+		}
+		case "model-listed": {
+			const model = `${decision.selection.provider}/${decision.selection.id}`;
+			return `taiknr is not active: ${model} is listed in disabledModels. Switch models, or remove it from the effective list and run /reload.`;
+		}
+		case "awaiting-next-turn": {
+			const model =
+				decision.selection === undefined
+					? "the selected model"
+					: `${decision.selection.provider}/${decision.selection.id}`;
+			return `taiknr is waiting for the next turn to activate on ${model}.`;
+		}
+		case "active":
+			return "taiknr is not active: conversation activation is in progress.";
 	}
-	if (state.status === "unresolved") {
-		return `taiknr is not active: its configuration has not loaded yet. Start a session and run /taiknr session again.`;
-	}
-	return `taiknr is not active: "enabled" is false in ${CONFIG_FILE_NAME}. Set it to true and start a new session.`;
 }
 
 /**
@@ -82,8 +102,9 @@ export function registerSessionCommand(
 				ctx.ui.notify(USAGE, "info");
 				return;
 			}
-			if (!deps.session.isActive()) {
-				ctx.ui.notify(inactiveLine(deps.session), "warning");
+			const status = deps.session.status;
+			if (!status.active) {
+				ctx.ui.notify(inactiveLine(status.decision), "warning");
 				return;
 			}
 			let report: SessionReport;

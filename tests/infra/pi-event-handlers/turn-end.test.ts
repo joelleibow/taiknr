@@ -100,6 +100,27 @@ function harness(options: { minCharsToArchive?: number; ready?: boolean } = {}) 
 	return { deps, manager, pending, persist, session, store, turnEnd };
 }
 
+test("results from a listed selection are not staged or caught up after activation", () => {
+	const test_ = harness();
+	test_.session.assign({ status: "ready", config: { ...DEFAULT_TAIKNR_CONFIG, disabledModels: ["p/listed"] } });
+	const listed = { provider: "p", id: "listed" };
+	const active = { provider: "p", id: "active" };
+	test_.session.select(listed, listed);
+	const ignored = toolResult();
+	const ignoredId = test_.persist(ignored);
+	test_.turnEnd([ignored]);
+	expect(test_.pending()).toEqual([]);
+	expect(test_.deps.originalContentByEntryId.has(ignoredId)).toBe(false);
+	test_.session.select(active, active, listed);
+	test_.session.commitActivation(test_.session.activationCandidate);
+	const admitted = toolResult({ toolCallId: "call-2" });
+	const admittedId = test_.persist(admitted);
+	test_.turnEnd([admitted]);
+
+	expect(test_.pending().map(({ id }) => id)).toEqual([admittedId]);
+	expect(test_.deps.originalContentByEntryId.has(ignoredId)).toBe(false);
+});
+
 test("a result at the threshold stages one item under the persisted entry id", () => {
 	const test_ = harness();
 	const result = toolResult();

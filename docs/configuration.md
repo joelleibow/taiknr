@@ -40,8 +40,9 @@ The project file counts only in a project Pi reports as trusted. taiknr looks in
 | `defaultDecisionModelProvider` | a non-empty string, the provider serving that model | `openrouter` |
 | `classifierTimeoutMs` | an integer from 1 to 2147483647: how long one scoring may take, in milliseconds, across every call it makes | `5000` |
 | `enabled` | `true` or `false` | `true` |
+| `disabledModels` | an array of exact, case-sensitive `provider/id` strings: taiknr is inactive while the selected model's full reference is listed | `[]` |
 | `jeffersonInstruments` | `true` or `false`: whether taiknr sends its figures to pi-jefferson | `true` |
-| `conversationSummaryEnabled` | `true` or `false`: whether a summary is written after each response and carried in the scoring | `false` |
+| `conversationSummaryEnabled` | `true` or `false`: whether a summary is written after each admitted, unrevoked settled run and carried in later scoring when its key matches | `false` |
 | `conversationSummaryProvider` | a non-empty string, the provider that serves the summarizer model; required once the summary is on | none |
 | `conversationSummaryModel` | a non-empty string, the summarizer model; required once the summary is on | none |
 | `conversationSummaryThinkingLevel` | one of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` | `high` |
@@ -49,6 +50,19 @@ The project file counts only in a project Pi reports as trusted. taiknr looks in
 A file states only the fields that differ. Anything else is a config error, not something to ignore: a key outside the table, a value of the wrong type, a number out of range, or a root that isn't a JSON object.
 
 One rule spans fields: turning the summary on without both a provider and a model rejects the config. The check runs on the resolved config, after the two files are layered, so one file may enable the summary while the other supplies the pair. The report names the missing key and the file that turned the summary on. taiknr then does nothing for that session.
+
+`disabledModels` compares the selected model's exact `provider/id` against each entry, case-sensitively. Pi's model picker shows the model id beside the provider badge; join that provider and id with `/`. Use the model's id, not its display name or routed vendor, and do not substitute the classifier model. Nested ids keep their own slashes. Entries are literal: aliases, prefixes and globs get no special treatment. Repeating an entry changes nothing. Each entry must be unpadded and non-blank, with non-blank text on both sides of at least one `/`; every interior character stays as written. A malformed member rejects its file and names the member's zero-based index; a non-array value rejects the field without an index.
+
+This example illustrates the syntax. It does not recommend disabling either model or guarantee that your catalog carries these ids:
+
+```json
+{
+  "disabledModels": [
+    "openrouter/~google/gemini-neon-latest",
+    "openrouter/openai/gpt-6.1-sol"
+  ]
+}
+```
 
 `decisionThreshold` is yours to set. The [measured table](how-it-works.md#what-the-default-does-measured) shows what 0.50, 0.55 and 0.60 do, so a change can be an informed one. 0.55 is the default because it's where junk falls and useful items hold.
 
@@ -58,7 +72,7 @@ Set `minCharsToArchive` well below about 400 and a stub can be longer than the t
 
 `classifierTimeoutMs` bounds one scoring, across every call it makes. Each call gets the time remaining. If they haven't all answered by then, the request goes out without recall. `5000` is about fourteen times the slowest of the ten single calls measured before requests were split. The slowest split request measured took 4,037 ms across 62 calls. The margin is there because the archive grows with the branch. Set it too low and a large archive turns into a recall outage that looks like recall not working. Set it huge and a classifier that's down adds that wait to every new user message, silently after the first warning. The range stops at 2147483647 because above it Node warns and fires the timer after 1 ms, which would make every call fail.
 
-`jeffersonInstruments` turns off the sending and nothing else. Staging, settlement, hydration, recall and the round records carry on, and only the declaration and the pushed figures go away. `enabled` still stops all of it. [Showing the figures](#showing-the-figures) says what the switch does to a figure already on screen, and [What each figure means](how-it-works.md#what-each-figure-means) says what each one is.
+`jeffersonInstruments` turns off the sending and nothing else. While taiknr is active, staging, settlement, hydration, recall and the round records carry on, and only the declaration and the pushed figures go away. `enabled` still stops all of it. [Showing the figures](#showing-the-figures) says what the switch does to a figure already on screen, and [What each figure means](how-it-works.md#what-each-figure-means) says what each one is.
 
 The four `conversationSummary*` fields are covered under [Conversation summary](#conversation-summary), including what the summary costs and what it sends.
 
@@ -66,9 +80,11 @@ The four `conversationSummary*` fields are covered under [Conversation summary](
 
 Each field resolves on its own: the built-in default, then the agent file's value, then the project file's value. The nearest file that sets a field wins, and the files behind it still supply what it leaves out. A trusted project file holding `{"enabled": false}` turns taiknr off for that project and keeps the agent file's other values.
 
+A closer `disabledModels` list replaces the whole list from the layer behind it; the lists are not merged. If the project file omits the key, the agent file's list applies. A project list of `[]` clears only the model exclusions, leaving every other setting alone. Each supplied file is validated on its own before layering, so a valid project list does not hide a malformed agent list. The default `[]` disables no models; it does not override `enabled: false` or a rejected config.
+
 ### When the files are read
 
-At every session start: a new `pi` process, `/new`, `/resume`, `/fork` or `/reload`. An edit made mid-session takes effect at the next start and not before. Nothing watches the files.
+At every session start: a new `pi` process, `/new`, `/resume`, `/fork` or `/reload`. An edit made mid-session takes effect at the next start and not before. Nothing watches the files. Selecting another model re-evaluates the list already resolved for the session; it does not re-read either file.
 
 ### Turning it off
 
@@ -77,6 +93,22 @@ At every session start: a new `pi` process, `/new`, `/resume`, `/fork` or `/relo
 To flip it today, edit the file and run `/reload`. `/taiknr on` and `/taiknr off` arrive with the status command.
 
 `/reload` starts the session again, so the archive is rebuilt when taiknr comes back on. A flip without one wouldn't rebuild it. A `/tree` jump taken while taiknr was off leaves an archive that no longer matches the branch, until the next `/tree` or `/compact` repairs it. That gap belongs to the status card.
+
+### Leaving one model out
+
+List a model when its cache pricing or cache behavior leaves little or no saving after taiknr's cache rewrites. You decide which models belong in `disabledModels`; taiknr adds no exclusions itself.
+
+A rejected config or `enabled: false` takes precedence over a model listing. Otherwise, a listed model makes taiknr completely inert while leaving `enabled` true. It stages and settles nothing, hydrates nothing, recalls nothing, starts no classifier or summary call, edits no payload, writes no round or summary record, and sends no figures beyond the one deciding-indicator clear described below. Outputs already stubbed stay stubbed. Outputs produced while the model is listed are not archived retrospectively; items staged before the gap keep their original text and wait for the next eligible settlement.
+
+Switching to a listed model takes effect immediately, even during a turn. Taiknr cancels recall scoring and a summary in flight without aborting Pi's response. If scoring was running with publishing on, the deciding indicator clears once; every other footer figure keeps its last reported value until taiknr becomes active again. Switching back to an unlisted model activates at once while Pi is idle, or at the next turn if a turn is under way. Activation restores the current branch before work resumes. The first activation declares the display variables when publishing is on; a later activation refreshes the existing display without declaring them again. Switching between two unlisted models preserves work, and switching between two listed models starts none.
+
+Use `/taiknr session`, not a frozen footer, to check current activation. An active session gets its figures. A listed selection gets one status line naming the current model and the effective list:
+
+```text
+taiknr is not active: <provider>/<id> is listed in disabledModels. Switch models, or remove it from the effective list and run /reload.
+```
+
+After a mid-turn switch back to an unlisted model, the command says taiknr is waiting for the next turn. If activation's branch restore fails, the command points to the extension error and tells you to run `/reload` while idle or start a new session; changing models alone does not retry the restore.
 
 ### A broken file stops taiknr for the session
 
@@ -92,7 +124,7 @@ A UTF-8 byte-order mark before the JSON is fine. A file holding only whitespace 
 
 ## Conversation summary
 
-Off by default. A summary can make recall choose better. It also costs money on every response, and it sends your conversation to a second provider. Turning it on is a choice about both.
+Off by default. A summary can make recall choose better. It also costs money on every admitted run it summarizes, and it sends your conversation to a second provider. Turning it on is a choice about both.
 
 What it changes, at the shipped defaults, measured with a summary written after each response:
 
@@ -104,10 +136,11 @@ What it changes, at the shipped defaults, measured with a summary written after 
 
 Read those rows as single measurements, not tight bounds. The steadiest gain is how well the summary ranks top-level results. On two runs, a related top-level item outranked an unrelated one about 0.85 and 0.88 of the time, against about 0.70 without a summary. The extra top-level volume rests on one labelled item in the measured set. Without that item, the summary brings back fewer top-level related items than no summary does, at 0.50 and at 0.55. Its precision on all requests stays within 0.02 of no summary's.
 
-Two things to know before you turn it on:
+Three things to know before you turn it on:
 
-- **It costs $0.0017 a response and about three seconds of a background call**, at the default thinking level. You pay that on every settled run, whether or not the next message uses the summary.
+- **It costs $0.0017 a response and about three seconds of a background call**, at the default thinking level. You pay that on every admitted, unrevoked settled run, whether or not the next message uses the summary.
 - **You never wait for it.** It's written after the response reaches you, so a slow summarizer delays nothing, and a new user message cancels one still in flight. A summary is used only by a request whose newest assistant message is the one it was written for. A late summary, or one written for another branch, falls back to scoring without one. It's kept in the session file, so a resume or a `/tree` jump picks up the last one that still matches.
+- **A listed model stops it.** No summary starts while taiknr is inactive, and switching to a listed model cancels one in flight. Produced text stays private until its write is still authorized and its session entry append succeeds; only then can recall use it.
 
 To turn it on, set the flag and the pair. The example names the provider and model the measurements were made with:
 
@@ -127,15 +160,15 @@ The provider must be one pi can already call: log in to it, or put its key in th
 - `off` measured worse than no summary at all. Turning thinking off isn't a cheap version of the feature. It's a way to spend the same money on a worse recall.
 - A level your model doesn't offer runs at whatever level pi picks for that model, which can be higher than the one you set. On the example pair, `medium` runs as `high`, because that model has no medium level.
 
-If the summarizer can't be used, taiknr shows one warning for the session, naming the settings to fix. That covers a model that doesn't resolve, a provider with no credentials, and a call that returns an error. The warning is separate from recall's, so a later classifier failure still warns. A summary in the wrong format is dropped without a warning.
+If the summarizer can't be used while its write remains authorized, taiknr shows one warning for the session, naming the settings to fix. That covers a model that doesn't resolve, a provider with no credentials, and a call that returns an error. The warning is separate from recall's, so a later classifier failure still warns. A summary in the wrong format is dropped without a warning.
 
 ## Showing the figures
 
-taiknr keeps nineteen figures current and renders none of them. Each one is a variable named `$taiknr.<name>`, so it goes in any pi-jefferson instrument's format: `"format": "$taiknr.tokensHeldBack tok held back"`, or `$bar(taiknr.contextPercent)` to draw one as a bar. taiknr declares no instrument of its own. Which instrument carries a figure, where its row sits, its label and its colour are all yours to set in `~/.pi/agent/pi-jefferson.json`.
+While taiknr is active, it keeps nineteen figures current and renders none of them. Each one is a variable named `$taiknr.<name>`, so it goes in any pi-jefferson instrument's format: `"format": "$taiknr.tokensHeldBack tok held back"`, or `$bar(taiknr.contextPercent)` to draw one as a bar. taiknr declares no instrument of its own. Which instrument carries a figure, where its row sits, its label and its colour are all yours to set in `~/.pi/agent/pi-jefferson.json`.
 
 This needs pi 1.5.2 or later, and pi-jefferson 0.17.0 or later, the first release with shared variables and custom instruments. Without pi-jefferson, the posts reach no listener: no row appears, nothing throws, and nothing else changes. With an older pi-jefferson, the registration is refused with one warning, and the footer shows nothing from taiknr.
 
-Publishing is on by default. `jeffersonInstruments` stops the sending and leaves stubbing, settlement, hydration, recall and the records exactly as they are.
+Publishing is on by default. `jeffersonInstruments` stops the sending and leaves stubbing, settlement, hydration, recall and the records exactly as they are. With publishing on, the first successful activation declares the variables and pushes their first values. A listed model stops updates after any required deciding-indicator clear, and a later activation refreshes the same declaration.
 
 The four instruments an earlier version registered are gone, and the names below replace them:
 
@@ -198,21 +231,23 @@ These settings follow pi-jefferson's documented configuration for the shared-var
 
 ### Turning publishing off
 
-`"jeffersonInstruments": false` stops the sending and nothing else. No variable is declared and no figure is pushed. Staging, settlement, hydration, recall and the round records carry on as before, and `/taiknr session` reports the same figures. `"enabled": false` still stops everything, publishing included.
+`"jeffersonInstruments": false` stops the sending and nothing else. No variable is declared and no figure is pushed. While taiknr is active, staging, settlement, hydration, recall and the round records carry on as before, and `/taiknr session` reports the same figures. `"enabled": false` still stops everything, publishing included.
 
-The switch is read once, at session start, so turning publishing off today means editing the file and running `/reload`.
+Taiknr reads the resolved switch once, on its first successful activation. As with every other setting, changing the file takes effect only after `/reload` or another session start. A session that starts on a listed model does not read the switch or declare variables until it first becomes active.
 
-A switch turned off in a session that already pushed values can't clear them, because Jefferson clears a field only when the session shuts down. The last figures stay on the row and go stale. Nothing in taiknr reads a pushed figure back, so a frozen row is only ever stale to the person reading it.
+Becoming inactive does not clear figures Jefferson already shows. A listed model leaves them at their last reported values, apart from the one deciding-indicator clear, and a later activation refreshes them. Jefferson clears a field only when the session shuts down. Nothing in taiknr reads a pushed figure back, so a frozen row is only ever stale to the person reading it.
 
 ## Upgrading, and rolling back
 
-The figures change moves taiknr to pi-jefferson's shared variables, replaces the four `taiknr.*` instruments, and starts recording the metrics in the session file. Four things follow, and none of them is a setting:
+The figures change moves taiknr to pi-jefferson's shared variables, replaces the four `taiknr.*` instruments, and starts recording the metrics in the session file. Four things follow:
 
-- The config files need no edit: `jeffersonInstruments` keeps its name, and no field was added or removed.
+- The figures need no config edit: `jeffersonInstruments` keeps its name. `disabledModels` is optional, but older versions reject it as an unknown field. Before adding it to a shared config, load a version that supports it in every installation that reads those files.
 - pi-jefferson must be 0.17.0 or later. An older Jefferson refuses taiknr's registration with one warning, and its footer shows nothing from taiknr.
 - The figures cover the rounds recorded since the upgrade. A session recorded before it has no round records, so its totals begin there. An archived item from before it is sized from the text it carries, and counted as estimated.
-- The summary's text is now kept in the session file, so a resumed session can score its first message with one.
+- The summary's text is kept in the session file, so a resumed session can score its first message with one.
 
 An earlier upgrade changed three things no setting asked for: the default classifier model became `typesafe/jev-1.14`, the default threshold became `0.55`, and the classifier started receiving the first 600 characters of each archived output. A `decisionThreshold` or `defaultDecisionModel` you set yourself keeps applying.
 
-To roll back past that upgrade, remove the four `conversationSummary*` fields from both config files **before** installing the older version. The older loader rejects a key it doesn't know, and a rejected load turns taiknr off for the session. Nothing else needs undoing. Stubs settled before the upgrade keep the argument summaries they were settled with, because a settled stub is never rewritten. Going back from the figures change needs no edit at all. The config files are identical, the older taiknr reads the session file without seeing its entries, and the figures lose the rounds recorded under it.
+To roll back past that upgrade, remove the four `conversationSummary*` fields from both config files **before** installing the older version. The older loader rejects a key it doesn't know, and a rejected load turns taiknr off for the session. Nothing else needs undoing. Stubs settled before the upgrade keep the argument summaries they were settled with, because a settled stub is never rewritten.
+
+Going back from the figures change needs no figures-related edit. The older taiknr reads the session file without seeing its entries, and the figures lose the rounds recorded under it. If either config file sets `disabledModels`, remove that key from every file the older runtime reads, shadowed layers included, before loading it. Removing the key neither changes `enabled` nor rewrites stubs, round records, predecessor entries or summaries.
