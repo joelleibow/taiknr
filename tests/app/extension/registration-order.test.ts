@@ -417,6 +417,11 @@ test("a late old scoring cannot clear a successor or publish its request figures
 	expect(fake.emitted.slice(beforeLate)).toEqual([]);
 	pending[1].resolve(answered(pending[1].request));
 	await newRequest;
+	await dispatch("agent_end", { type: "agent_end", messages: [] });
+	await dispatch("agent_settled", { type: "agent_settled", aborted: false });
+	const records = fake.appended.filter(({ customType }) => customType === TAIKNR_ROUND_RECORD_TYPE);
+	expect(records).toHaveLength(1);
+	expect((records[0].data as { deltas: { unreportedCalls: unknown[] } }).deltas.unreportedCalls).toHaveLength(2);
 });
 
 test("an authorized empty request can publish its request figures", async () => {

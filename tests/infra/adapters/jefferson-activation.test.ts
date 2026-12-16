@@ -71,6 +71,52 @@ test("a failed first display read leaves installation intact for a later refresh
 	expect(fake.emitted.filter(({ channel }) => channel === "jefferson:update").length).toBeGreaterThan(0);
 });
 
+test("a display push failure propagates while installation and activation remain sound", () => {
+	const fake = createFakePi();
+	const config = createSessionConfig();
+	config.assign({ status: "ready", config: DEFAULT_TAIKNR_CONFIG });
+	const displays = createDisplayHolder();
+	let fail = true;
+	displays.install({
+		pushFigures: () => {
+			if (fail) throw new Error("display push failed");
+		},
+		pushIndicator: () => {},
+	});
+	const activate = createJeffersonActivation({
+		config,
+		displays,
+		conversation: createConversationStateHolder(),
+		store: new InMemoryArchiveStore(),
+	});
+	const ctx = createContextStub({ cwd: ".", trusted: false });
+
+	expect(() => activate(fake.pi, ctx)).toThrow("display push failed");
+	expect(config.isActive()).toBe(true);
+	expect(displays.hasDisplay()).toBe(true);
+	fail = false;
+	activate(fake.pi, ctx);
+	expect(fake.emitted.filter(({ channel }) => channel === "jefferson:registration")).toHaveLength(1);
+	expect(fake.emitted.filter(({ channel }) => channel === "jefferson:update").length).toBeGreaterThan(0);
+});
+
+test("a non-finite reading fails publication without changing the restored state", () => {
+	const fake = createFakePi();
+	const config = createSessionConfig();
+	config.assign({ status: "ready", config: DEFAULT_TAIKNR_CONFIG });
+	const conversation = createConversationStateHolder();
+	const before = conversation.current();
+	const displays = createDisplayHolder();
+	const activate = createJeffersonActivation({ config, displays, conversation, store: new InMemoryArchiveStore() });
+	const ctx = createContextStub({ cwd: ".", trusted: false, contextWindow: 1000, tokens: Number.NaN });
+
+	expect(() => activate(fake.pi, ctx)).toThrow("context.tokens");
+	expect(conversation.current()).toBe(before);
+	expect(config.decision.status).toBe("active");
+	expect(displays.hasDisplay()).toBe(true);
+	expect(fake.emitted.filter(({ channel }) => channel === "jefferson:registration")).toHaveLength(1);
+});
+
 test("a later activation refreshes the installed display without redeclaring", () => {
 	const fake = createFakePi();
 	const config = createSessionConfig();

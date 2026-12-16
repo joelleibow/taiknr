@@ -307,12 +307,16 @@ test("the configured pair is looked up once and no other model is asked", async 
 
 test("each call carries the session's bound and no retries", async () => {
 	const { ctx, calls } = scorerContext({ classify: answerEveryChunk });
+	const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+	try {
+		await createPiJevScorerAdapter(ctx, { ...CONFIG, classifierTimeoutMs: 5000 }).score(REQUEST);
 
-	await createPiJevScorerAdapter(ctx, { ...CONFIG, classifierTimeoutMs: 5000 }).score(REQUEST);
-
-	expect(calls[0].options.timeoutMs).toBe(5000);
-	expect(calls[0].options.maxRetries).toBe(0);
-	expect(calls[0].options.signal).toBeInstanceOf(AbortSignal);
+		expect(calls[0].options.timeoutMs).toBe(5000);
+		expect(calls[0].options.maxRetries).toBe(0);
+		expect(calls[0].options.signal).toBeInstanceOf(AbortSignal);
+	} finally {
+		clock.mockRestore();
+	}
 });
 
 test("a call's signal aborts when the event's signal aborts", async () => {
