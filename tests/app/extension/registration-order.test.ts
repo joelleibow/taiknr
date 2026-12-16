@@ -439,6 +439,151 @@ test("switching to a listed model immediately clears only a running scoring indi
 	expect(fake.emitted.slice(before)).toHaveLength(2);
 });
 
+test("a listed switch aborts the classifier signal without aborting Pi or carrying prior placement", async () => {
+	writeFileSync(
+		join(agentDirectory, CONFIG_FILE_NAME),
+		JSON.stringify({
+			decisionThreshold: 0,
+			defaultDecisionModelProvider: "test-provider",
+			defaultDecisionModel: "test-model",
+			disabledModels: ["p/listed"],
+		}),
+	);
+	const fake = createFakePi();
+	const active = {
+		provider: "anthropic",
+		id: "claude-haiku-4-5",
+		api: "anthropic-messages",
+		baseUrl: "https://api.anthropic.com",
+	};
+	const listed = { provider: "p", id: "listed" };
+	const piSignal = new AbortController();
+	const { branch } = branchOf();
+	let classifyCalls = 0;
+	let classifierSignal: AbortSignal | undefined;
+	let question: unknown;
+	let resolveAnswer: ((value: ReturnType<typeof answered>) => void) | undefined;
+	let markStarted: (() => void) | undefined;
+	const started = new Promise<void>((resolve) => {
+		markStarted = resolve;
+	});
+	const registry = {
+		findOfType: () => MODEL,
+		classify: (_model: unknown, request: unknown, options: { signal: AbortSignal }) => {
+			classifyCalls++;
+			if (classifyCalls === 1) return Promise.resolve(answered(request));
+			classifierSignal = options.signal;
+			question = request;
+			markStarted?.();
+			return new Promise<ReturnType<typeof answered>>((resolve) => {
+				resolveAnswer = resolve;
+			});
+		},
+	};
+	const context = (model: typeof active | typeof listed) =>
+		createContextStub({
+			cwd: workDirectory,
+			trusted: false,
+			model,
+			branch,
+			contextWindow: 200_000,
+			modelRegistry: registry,
+			signal: piSignal.signal,
+		});
+	taiknr(fake.pi);
+	const dispatch = async (name: string, event: unknown, ctx: ReturnType<typeof context>) => {
+		const results: unknown[] = [];
+		for (const registration of fake.registered.filter(({ event: registered }) => registered === name)) {
+			results.push(await registration.handler(event, ctx));
+		}
+		return results;
+	};
+	await dispatch("session_start", { type: "session_start", reason: "startup" }, context(active));
+	await dispatch("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 0 }, context(active));
+	const first = await dispatch(
+		"context_with_system",
+		{ type: "context_with_system", messages: [prompt("first", 1)] },
+		context(active),
+	);
+	const messages = (first[1] as { messages: Messages }).messages;
+	const user = messages[0];
+	if (user.role !== "user" || !Array.isArray(user.content)) throw new Error("missing recalled user");
+	const block = user.content.at(-1);
+	if (block?.type !== "text") throw new Error("missing recall block");
+	const marker = { type: "ephemeral", ttl: "1h" };
+	const text = (value: string, marked = false) => ({
+		type: "text",
+		text: value,
+		...(marked ? { cache_control: marker } : {}),
+	});
+	const base = { model: active.id, max_tokens: 32_000, system: [text("identity", true), text("rules")], tools: [] };
+	const edited = await dispatch(
+		"before_provider_request",
+		{
+			type: "before_provider_request",
+			payload: { ...base, messages: [{ role: "user", content: [text("first"), text(block.text, true)] }] },
+		},
+		context(active),
+	);
+	expect(edited[0]).toBeDefined();
+	await dispatch(
+		"message_end",
+		{
+			type: "message_end",
+			message: {
+				role: "assistant",
+				stopReason: "stop",
+				usage: {
+					input: 10,
+					output: 1,
+					cacheRead: 0,
+					cacheWrite: 0,
+					totalTokens: 11,
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+				},
+			},
+		},
+		context(active),
+	);
+	const old = dispatch(
+		"context_with_system",
+		{ type: "context_with_system", messages: [prompt("second", 2)] },
+		context(active),
+	);
+	await started;
+	expect(classifierSignal?.aborted).toBe(false);
+	await dispatch(
+		"model_select",
+		{ type: "model_select", model: listed, previousModel: active, source: "set" },
+		context(listed),
+	);
+	expect(classifierSignal?.aborted).toBe(true);
+	expect(piSignal.signal.aborted).toBe(false);
+	resolveAnswer?.(answered(question));
+	await old;
+	await dispatch(
+		"model_select",
+		{ type: "model_select", model: active, previousModel: listed, source: "set" },
+		context(active),
+	);
+	await dispatch("agent_end", { type: "agent_end", messages: [] }, context(active));
+	await dispatch("turn_start", { type: "turn_start", turnIndex: 1, timestamp: 1 }, context(active));
+	const handoff = {
+		...base,
+		messages: [
+			{ role: "user", content: [text("first")] },
+			{ role: "assistant", content: [text("reply")] },
+			{ role: "user", content: [text("next", true)] },
+		],
+	};
+	const after = await dispatch(
+		"before_provider_request",
+		{ type: "before_provider_request", payload: handoff },
+		context(active),
+	);
+	expect(after[0]).toBeUndefined();
+});
+
 test("a late old scoring cannot clear a successor or publish its request figures", async () => {
 	writeFileSync(
 		join(agentDirectory, CONFIG_FILE_NAME),
