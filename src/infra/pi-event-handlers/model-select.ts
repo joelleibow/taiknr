@@ -1,10 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { ActivationActions, ModelSelection } from "../../config/session-config.js";
 import type { ArchiveStore, ConversationStateHolder, ConversationSummaryState } from "../../use-cases/ports.js";
-import { restoreConversation } from "../../use-cases/restore-conversation.js";
-import { createPiRecordsAdapter } from "../adapters/pi-records-adapter.js";
-import { createSessionReader } from "../adapters/pi-session-totals-adapter.js";
-import { createPiSizeEstimatorAdapter } from "../adapters/pi-size-estimator-adapter.js";
+import { createActivationActions } from "../adapters/activation-actions.js";
 
 export function registerModelSelectHandler(
 	pi: ExtensionAPI,
@@ -32,23 +29,6 @@ export function registerModelSelectHandler(
 			event.previousModel === undefined
 				? undefined
 				: { provider: event.previousModel.provider, id: event.previousModel.id };
-		deps.activation.select(selected, live, previous, {
-			readLeafId: () => ctx.sessionManager.getLeafId() ?? undefined,
-			restore: (kind, anchorLeafId) =>
-				restoreConversation(
-					kind === "first"
-						? { kind: "start", summary: deps.summary }
-						: { kind: "resume", anchorLeafId, summary: deps.summary },
-					{
-						conversation: deps.conversation,
-						store: deps.store,
-						records: createPiRecordsAdapter(pi, ctx),
-						sessionReader: createSessionReader(ctx),
-						estimator: createPiSizeEstimatorAdapter(),
-					},
-				),
-			initialize: () => deps.initialize(ctx),
-			revoke: deps.revoke,
-		});
+		deps.activation.select(selected, live, previous, createActivationActions(pi, ctx, deps));
 	});
 }

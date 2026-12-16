@@ -8,10 +8,7 @@ import {
 import type { ActivationActions, ModelSelection, SessionConfig } from "../../config/session-config.js";
 import { CONFIG_FILE_NAME, loadTaiknrConfig, TaiknrConfigError } from "../../config/taiknr-config.js";
 import type { ArchiveStore, ConversationStateHolder, ConversationSummaryState } from "../../use-cases/ports.js";
-import { restoreConversation } from "../../use-cases/restore-conversation.js";
-import { createPiRecordsAdapter } from "../adapters/pi-records-adapter.js";
-import { createSessionReader } from "../adapters/pi-session-totals-adapter.js";
-import { createPiSizeEstimatorAdapter } from "../adapters/pi-size-estimator-adapter.js";
+import { createActivationActions } from "../adapters/activation-actions.js";
 
 /**
  * Resolve this session's config at `session_start` (design D5): build both paths from the event's
@@ -35,24 +32,7 @@ export function registerSessionStartHandler(
 	},
 ): void {
 	pi.on("session_start", (_event, ctx) => {
-		const actions = {
-			readLeafId: () => ctx.sessionManager.getLeafId() ?? undefined,
-			restore: (kind: "first" | "resume", anchorLeafId: string | undefined) =>
-				restoreConversation(
-					kind === "first"
-						? { kind: "start", summary: deps.summary }
-						: { kind: "resume", anchorLeafId, summary: deps.summary },
-					{
-						conversation: deps.conversation,
-						store: deps.store,
-						records: createPiRecordsAdapter(pi, ctx),
-						sessionReader: createSessionReader(ctx),
-						estimator: createPiSizeEstimatorAdapter(),
-					},
-				),
-			initialize: () => deps.initialize(ctx),
-			revoke: deps.revoke,
-		};
+		const actions = createActivationActions(pi, ctx, deps);
 		deps.activation.freshStart(actions);
 		deps.beginSession();
 		const agentConfigPath = resolve(getAgentDir(), CONFIG_FILE_NAME);
