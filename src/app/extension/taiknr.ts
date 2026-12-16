@@ -144,10 +144,10 @@ export default function taiknr(pi: ExtensionAPI): void {
 	registerConversationSummarySettledHandler(createGatedPi(pi, session, "settled-producer"), {
 		config: session,
 		summary,
-		conversation,
+		captureConversation,
 	});
 	registerRoundRecordSettledHandler(gatedPi, { conversation });
 	registerFiguresSettledHandler(gatedPi, { displays, conversation, store });
-	registerConversationSummaryShutdownHandler(gatedPi, summary);
+	registerConversationSummaryShutdownHandler(pi, { summary, activation });
 	registerSessionCommand(pi, { session, conversation, store });
 }

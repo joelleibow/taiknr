@@ -1,4 +1,5 @@
 import type { ActivationLease, ModelSelection, SessionConfig } from "../../config/session-config.js";
+import type { ConversationSummaryState } from "../../use-cases/ports.js";
 import type { RequestLease } from "../../use-cases/recall-relevant-context.js";
 
 export interface ActivationActions {
@@ -17,6 +18,7 @@ export function createSessionActivation(
 	const requests = new WeakMap<object, { owner: ActivationLease; completed: boolean }>();
 
 	function activate(actions: ActivationActions, event: string, atOpening = false): void {
+		if (session.terminal) return;
 		const status = session.decision.status;
 		if ((status !== "active" && !(atOpening && status === "awaiting-next-turn")) || session.isActive()) return;
 		const candidate = session.activationCandidate;
@@ -67,6 +69,12 @@ export function createSessionActivation(
 	}
 
 	return {
+		shutdown(summary: ConversationSummaryState): void {
+			const cancel = session.closeForShutdown();
+			scoringOwner = undefined;
+			cancel();
+			summary.shutdown();
+		},
 		admitRequest(context: object, owner: ActivationLease): RequestLease {
 			const token = { owner, completed: false };
 			requests.set(context, token);

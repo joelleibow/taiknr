@@ -7,6 +7,7 @@ import { createSessionConfig } from "../../../src/config/session-config.js";
 import { DEFAULT_TAIKNR_CONFIG } from "../../../src/config/taiknr-config.js";
 import { TAIKNR_SUMMARY_ENTRY_TYPE } from "../../../src/domain/conversation-record.js";
 import { registerConversationSummarySettledHandler } from "../../../src/infra/pi-event-handlers/conversation-summary-settled.js";
+import type { ConversationStateHolder, ConversationSummaryState } from "../../../src/use-cases/ports.js";
 import { createContextStub, createFakePi } from "../../support/fake-pi.js";
 import {
 	createSummarizerFake,
@@ -52,7 +53,7 @@ function harness(
 	registerConversationSummarySettledHandler(createGatedPi(fake.pi, session, "settled-producer"), {
 		config: session,
 		summary,
-		conversation,
+		captureConversation: () => conversation,
 	});
 
 	const fire = () => {
@@ -87,7 +88,7 @@ test("the summary-off producer claims its closed turn for only its own delivery"
 	registerConversationSummarySettledHandler(createGatedPi(fake.pi, session, "settled-producer"), {
 		config: session,
 		summary: createConversationSummaryState(),
-		conversation: createConversationStateHolder(),
+		captureConversation: createConversationStateHolder,
 	});
 	const delivery = { type: "agent_settled", aborted: false };
 	fake.registered[0].handler(delivery, createContextStub({ cwd: "/work", trusted: false, branch: BRANCH }));
@@ -136,6 +137,212 @@ test("H5: a stored summary is keyed on the newest assistant entry and its facts 
 	]);
 	expect(conversation.current().fileTotals.spendDollars).toBe(0.0021);
 	expect(conversation.current().round.spendDollars).toBe(0);
+});
+
+test("a prepared stored result revoked before commit accrues spend without text, entry or notice", async () => {
+	const fake = createFakePi();
+	const session = createSessionConfig();
+	session.assign({ status: "ready", config: { ...CONFIG, disabledModels: ["p/listed"] } });
+	session.openTurn();
+	session.closeTurn();
+	const realSummary = createConversationSummaryState();
+	const realConversation = createConversationStateHolder();
+	const summarizer = createSummarizerFake();
+	summarizer.answer({ text: "Goal: g", costTotal: 0.25 });
+	const notified: string[] = [];
+	let markPrepared: (() => void) | undefined;
+	let release: (() => void) | undefined;
+	let markAccounted: (() => void) | undefined;
+	const prepared = new Promise<void>((resolve) => {
+		markPrepared = resolve;
+	});
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	const accounted = new Promise<void>((resolve) => {
+		markAccounted = resolve;
+	});
+	const summary: ConversationSummaryState = {
+		...realSummary,
+		write: async (...args) => {
+			const result = await realSummary.write(...args);
+			markPrepared?.();
+			await gate;
+			return result;
+		},
+	};
+	const conversation: ConversationStateHolder = {
+		current: () => realConversation.current(),
+		update: (fn) => {
+			realConversation.update(fn);
+			markAccounted?.();
+		},
+	};
+	registerConversationSummarySettledHandler(createGatedPi(fake.pi, session, "settled-producer"), {
+		config: session,
+		summary,
+		captureConversation: () => conversation,
+	});
+	const ctx = createContextStub({
+		cwd: "/work",
+		trusted: false,
+		branch: BRANCH,
+		modelRegistry: summarizer.modelRegistry,
+		notify: (message) => notified.push(message),
+	});
+	fake.registered[0].handler({ type: "agent_settled", aborted: false }, ctx);
+	await prepared;
+	expect(realSummary.current()).toBeUndefined();
+	const listed = { provider: "p", id: "listed" };
+	session.select(listed, listed);
+	release?.();
+	await accounted;
+
+	expect(realSummary.current()).toBeUndefined();
+	expect(summaryEntries(fake)).toEqual([]);
+	expect(notified).toEqual([]);
+	expect(realConversation.current().round.spendDollars).toBe(0.25);
+	expect(realConversation.current().round.cancelledSummaries).toBe(0);
+});
+
+test("a superseded prepared result cannot warn, append or replace a newer summary", async () => {
+	const fake = createFakePi();
+	const session = createSessionConfig();
+	session.assign({ status: "ready", config: CONFIG });
+	session.openTurn();
+	session.closeTurn();
+	const realSummary = createConversationSummaryState();
+	const conversation = createConversationStateHolder();
+	const summarizer = createSummarizerFake();
+	summarizer.answer({ text: "Goal: old", costTotal: Number.NaN });
+	const notified: string[] = [];
+	let markPrepared: (() => void) | undefined;
+	let release: (() => void) | undefined;
+	let markCompleted: (() => void) | undefined;
+	const prepared = new Promise<void>((resolve) => {
+		markPrepared = resolve;
+	});
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	const completed = new Promise<void>((resolve) => {
+		markCompleted = resolve;
+	});
+	const summary: ConversationSummaryState = {
+		...realSummary,
+		write: async (...args) => {
+			const result = await realSummary.write(...args);
+			markPrepared?.();
+			await gate;
+			return {
+				...result,
+				complete: (accepted) => {
+					result.complete(accepted);
+					markCompleted?.();
+				},
+			};
+		},
+	};
+	registerConversationSummarySettledHandler(createGatedPi(fake.pi, session, "settled-producer"), {
+		config: session,
+		summary,
+		captureConversation: () => conversation,
+	});
+	fake.registered[0].handler(
+		{ type: "agent_settled", aborted: false },
+		createContextStub({
+			cwd: "/work",
+			trusted: false,
+			branch: BRANCH,
+			modelRegistry: summarizer.modelRegistry,
+			notify: (message) => notified.push(message),
+		}),
+	);
+	await prepared;
+	const successor = await realSummary.write(
+		"new",
+		async () => "Goal: new",
+		() => true,
+	);
+	successor.complete(true);
+	release?.();
+	await completed;
+
+	expect(realSummary.current()).toEqual({ key: "new", text: "Goal: new" });
+	expect(summaryEntries(fake)).toEqual([]);
+	expect(notified).toEqual([]);
+});
+
+test.each([false, true])("an unexpected commit error reports only while authorized (revoked=%s)", async (revoked) => {
+	const fake = createFakePi();
+	const session = createSessionConfig();
+	session.assign({ status: "ready", config: { ...CONFIG, disabledModels: ["p/listed"] } });
+	session.openTurn();
+	session.closeTurn();
+	const real = createConversationStateHolder();
+	let markFailed: (() => void) | undefined;
+	const failed = new Promise<void>((resolve) => {
+		markFailed = resolve;
+	});
+	const conversation: ConversationStateHolder = {
+		current: () => real.current(),
+		update: () => {
+			if (revoked) {
+				const listed = { provider: "p", id: "listed" };
+				session.select(listed, listed);
+			}
+			markFailed?.();
+			throw new Error("state write failed");
+		},
+	};
+	const summary = createConversationSummaryState();
+	const summarizer = createSummarizerFake();
+	summarizer.answer({ text: "Goal: g", costTotal: 0.25 });
+	const notified: string[] = [];
+	registerConversationSummarySettledHandler(createGatedPi(fake.pi, session, "settled-producer"), {
+		config: session,
+		summary,
+		captureConversation: () => conversation,
+	});
+	fake.registered[0].handler(
+		{ type: "agent_settled", aborted: false },
+		createContextStub({
+			cwd: "/work",
+			trusted: false,
+			branch: BRANCH,
+			modelRegistry: summarizer.modelRegistry,
+			notify: (message) => notified.push(message),
+		}),
+	);
+	await failed;
+	await Promise.resolve();
+
+	if (revoked) expect(notified).toEqual([]);
+	else {
+		expect(notified).toHaveLength(1);
+		expect(notified[0]).toContain("summary record commit");
+		expect(notified[0]).toContain("state write failed");
+	}
+});
+
+test("a summary stays private at append and becomes current only after the record succeeds", async () => {
+	const { fake, fire, summary } = harness({ answer: { text: "Goal: g", costTotal: 0.25 } });
+	const seen: unknown[] = [];
+	let appended: (() => void) | undefined;
+	const done = new Promise<void>((resolve) => {
+		appended = resolve;
+	});
+	const append = fake.pi.appendEntry.bind(fake.pi);
+	fake.pi.appendEntry = (type, data) => {
+		if (type === TAIKNR_SUMMARY_ENTRY_TYPE) seen.push(summary.current());
+		append(type, data);
+		if (type === TAIKNR_SUMMARY_ENTRY_TYPE) appended?.();
+	};
+	fire();
+	await done;
+
+	expect(seen).toEqual([undefined]);
+	expect(summary.current()).toEqual({ key: "e2", text: "Goal: g" });
 });
 
 test("H6: an invalid summary fact shows one warning naming the field and its source, and a second shows none", async () => {
@@ -193,7 +400,7 @@ test("H9: a run with the summary switched off makes no call even when its model 
 	registerConversationSummarySettledHandler(createGatedPi(fake.pi, session, "settled-producer"), {
 		config: session,
 		summary,
-		conversation,
+		captureConversation: () => conversation,
 	});
 	session.openTurn();
 	session.closeTurn();

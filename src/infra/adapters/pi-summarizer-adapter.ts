@@ -77,6 +77,7 @@ export function createPiSummarizerAdapter(
 	const estimator = createPiSizeEstimatorAdapter();
 	return {
 		async summarize(entries, signal) {
+			if (signal.aborted) return { text: undefined, facts: undefined };
 			const provider = config.conversationSummaryProvider;
 			const modelId = config.conversationSummaryModel;
 			if (provider === undefined || modelId === undefined) {

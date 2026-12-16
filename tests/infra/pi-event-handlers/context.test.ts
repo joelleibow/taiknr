@@ -597,7 +597,13 @@ test("X1: a summary keyed on the newest assistant entry before the last user mes
 	const { fire, context, manager, summary, classify } = harness();
 	const assistantId = appendAssistant(manager);
 	appendUser(manager);
-	await summary.write(assistantId, async () => "Goal: g");
+	(
+		await summary.write(
+			assistantId,
+			async () => "Goal: g",
+			() => true,
+		)
+	).complete(true);
 
 	await fire(context(), [prompt("why?")]);
 
@@ -609,7 +615,13 @@ test("X2: a summary written for another entry is not carried", async () => {
 	const older = appendAssistant(manager);
 	appendAssistant(manager);
 	appendUser(manager);
-	await summary.write(older, async () => "Goal: g");
+	(
+		await summary.write(
+			older,
+			async () => "Goal: g",
+			() => true,
+		)
+	).complete(true);
 
 	await fire(context(), [prompt("why?")]);
 
@@ -629,7 +641,13 @@ test("X3: no summary on either side gives the no-summary default, and building t
 test("X4: a stored summary is never used with no assistant entry to match", async () => {
 	const { fire, context, manager, summary, classify } = harness();
 	appendUser(manager);
-	await summary.write("e-none", async () => "Goal: g");
+	(
+		await summary.write(
+			"e-none",
+			async () => "Goal: g",
+			() => true,
+		)
+	).complete(true);
 
 	await fire(context(), [prompt("why?")]);
 
@@ -640,7 +658,13 @@ test("X5: a summary keyed on an assistant entry after the current message is not
 	const { fire, context, manager, summary, classify } = harness();
 	appendUser(manager);
 	const later = appendAssistant(manager);
-	await summary.write(later, async () => "Goal: g");
+	(
+		await summary.write(
+			later,
+			async () => "Goal: g",
+			() => true,
+		)
+	).complete(true);
 
 	await fire(context(), [prompt("why?")]);
 
@@ -662,7 +686,7 @@ test("H9: a summarizer failure and a classifier failure each show their own sing
 	registerConversationSummarySettledHandler(createGatedPi(fake.pi, session, "settled-producer"), {
 		config: session,
 		summary,
-		conversation,
+		captureConversation: () => conversation,
 	});
 
 	appendAssistant(manager);

@@ -1,6 +1,7 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { expect, test } from "vitest";
 import { DEFAULT_TAIKNR_CONFIG, type TaiknrConfig } from "../../../src/config/taiknr-config.js";
+import { createOncePerSessionNotifier } from "../../../src/infra/adapters/pi-notifier-adapter.js";
 import { createPiSizeEstimatorAdapter } from "../../../src/infra/adapters/pi-size-estimator-adapter.js";
 import { createPiSummarizerAdapter } from "../../../src/infra/adapters/pi-summarizer-adapter.js";
 import { createContextStub } from "../../support/fake-pi.js";
@@ -63,6 +64,64 @@ function sentSizeOf(fake: SummarizerFake): number {
 	const estimator = createPiSizeEstimatorAdapter();
 	return estimator.estimate(SYSTEM_PROMPT) + estimator.estimate(messageOf(fake).content);
 }
+
+test("an already-aborted summary skips validation and leaves the warning allowance available", async () => {
+	const fake = createSummarizerFake();
+	const warnings: string[] = [];
+	const ctx = createContextStub({
+		cwd: "/work",
+		trusted: false,
+		modelRegistry: fake.modelRegistry,
+		notify: (message) => warnings.push(message),
+	});
+	const notifier = createOncePerSessionNotifier(() => ctx);
+	let validations = 0;
+	const config = new Proxy(
+		{ ...CONFIG, conversationSummaryProvider: undefined },
+		{
+			get(target, property, receiver) {
+				if (property === "conversationSummaryProvider" || property === "conversationSummaryModel") validations++;
+				return Reflect.get(target, property, receiver);
+			},
+		},
+	);
+	const summarizer = createPiSummarizerAdapter(ctx, config, notifier);
+	const controller = new AbortController();
+	controller.abort();
+	const result = await summarizer.summarize(ENTRIES, controller.signal);
+
+	expect(result).toEqual({ text: undefined, facts: undefined });
+	expect(validations).toBe(0);
+	expect(fake.calls).toEqual([]);
+	expect(warnings).toEqual([]);
+	await summarizer.summarize(ENTRIES, new AbortController().signal);
+	expect(warnings).toHaveLength(1);
+});
+
+test("an already-aborted configured summary performs no model lookup", async () => {
+	const fake = createSummarizerFake();
+	let lookups = 0;
+	const ctx = createContextStub({
+		cwd: "/work",
+		trusted: false,
+		modelRegistry: {
+			...fake.modelRegistry,
+			find: () => {
+				lookups++;
+				return undefined;
+			},
+		},
+	});
+	const { notifier, calls: warnings } = fakeNotifier();
+	const controller = new AbortController();
+	controller.abort();
+	const result = await createPiSummarizerAdapter(ctx, CONFIG, notifier).summarize(ENTRIES, controller.signal);
+
+	expect(result).toEqual({ text: undefined, facts: undefined });
+	expect(lookups).toBe(0);
+	expect(fake.calls).toEqual([]);
+	expect(warnings).toEqual([]);
+});
 
 test("U1: one call, the rendered conversation, the quoted system prompt and the default options", async () => {
 	const { fake, summarizer } = adapter();

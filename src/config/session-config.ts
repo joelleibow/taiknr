@@ -46,6 +46,7 @@ export interface SessionConfig {
 	readonly activationCandidate: object;
 	readonly hasActivated: boolean;
 	readonly anchorLeafId: string | undefined;
+	readonly terminal: boolean;
 	captureActivation(): ActivationLease | undefined;
 	assessSelection(
 		model: ModelSelection | undefined,
@@ -67,6 +68,7 @@ export interface SessionConfig {
 	commitActivation(candidate: object): void;
 	failActivation(failure: ActivationFailure): void;
 	freshStart(): void;
+	closeForShutdown(): () => void;
 	assign(next: ResolvedSessionConfig): void;
 	isActive(): boolean;
 	setEnabled(enabled: boolean): boolean;
@@ -83,6 +85,7 @@ export function createSessionConfig(): SessionConfig {
 	let generation = 0;
 	let candidateVersion: object = {};
 	let candidateClosed = false;
+	let terminal = false;
 	let hasActivated = false;
 	let anchorLeafId: string | undefined;
 	let cancellation = new AbortController();
@@ -151,6 +154,9 @@ export function createSessionConfig(): SessionConfig {
 		get anchorLeafId() {
 			return anchorLeafId;
 		},
+		get terminal() {
+			return terminal;
+		},
 		captureActivation() {
 			if (decision().status !== "active" || candidateClosed) return undefined;
 			const capturedGeneration = generation;
@@ -213,7 +219,7 @@ export function createSessionConfig(): SessionConfig {
 			if (admission !== undefined && admission.delivery === undefined) admission.delivery = delivery;
 		},
 		commitActivation(candidate) {
-			if (candidate !== candidateVersion || !candidateClosed) return;
+			if (terminal || candidate !== candidateVersion || !candidateClosed) return;
 			if (state.status !== "ready" || !state.config.enabled || failure !== undefined || isListed(selection)) return;
 			if (pending && !pendingEligible) return;
 			pending = false;
@@ -230,6 +236,7 @@ export function createSessionConfig(): SessionConfig {
 			failure = next;
 		},
 		freshStart() {
+			terminal = false;
 			candidateVersion = {};
 			generation++;
 			candidateClosed = true;
@@ -243,6 +250,15 @@ export function createSessionConfig(): SessionConfig {
 			pending = false;
 			pendingEligible = false;
 			failure = undefined;
+		},
+		closeForShutdown() {
+			terminal = true;
+			generation++;
+			candidateVersion = {};
+			candidateClosed = true;
+			finalTurn = undefined;
+			const closed = cancellation;
+			return () => closed.abort();
 		},
 		isActive() {
 			return decision().status === "active" && !candidateClosed;

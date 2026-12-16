@@ -604,6 +604,65 @@ test("late scoring accounting remains with its originating session after a fresh
 	expect((records[0].data as { deltas: { unreportedCalls: unknown[] } }).deltas.unreportedCalls).toEqual([]);
 });
 
+test("late cancelled summary accounting does not enter a fresh session's next round", async () => {
+	const { fake, summarizer, dispatch } = drive();
+	summarizer.answer("hang");
+	await dispatch("session_start", { type: "session_start", reason: "startup" });
+	await dispatch("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 0 });
+	await dispatch("agent_end", { type: "agent_end", messages: [] });
+	await dispatch("agent_settled", { type: "agent_settled", aborted: false });
+	expect(summarizer.calls).toHaveLength(1);
+	await dispatch("session_start", { type: "session_start", reason: "reload" });
+	summarizer.answer({ text: "Goal: new", costTotal: 0.1 });
+	await dispatch("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 1 });
+	await dispatch("agent_end", { type: "agent_end", messages: [] });
+	await dispatch("agent_settled", { type: "agent_settled", aborted: false });
+	const records = fake.appended.filter(({ customType }) => customType === TAIKNR_ROUND_RECORD_TYPE);
+
+	expect(records).toHaveLength(2);
+	expect(
+		(records[1].data as { deltas: { unreportedCalls: unknown[]; cancelledSummaries: number } }).deltas,
+	).toMatchObject({ unreportedCalls: [], cancelledSummaries: 0 });
+});
+
+test("raw shutdown silently aborts scoring without reading, flushing or publishing", async () => {
+	const { fake, ctx, dispatch } = drive();
+	const branch = vi.spyOn(ctx.sessionManager, "getBranch");
+	let signal: AbortSignal | undefined;
+	let question: unknown;
+	let resolveAnswer: ((value: ReturnType<typeof answered>) => void) | undefined;
+	let markStarted: (() => void) | undefined;
+	const started = new Promise<void>((resolve) => {
+		markStarted = resolve;
+	});
+	Object.assign(ctx.modelRegistry, {
+		classify: (_model: unknown, request: unknown, options: { signal?: AbortSignal }) => {
+			signal = options.signal;
+			question = request;
+			markStarted?.();
+			return new Promise((resolve) => {
+				resolveAnswer = resolve;
+			});
+		},
+	});
+	await dispatch("session_start", { type: "session_start", reason: "startup" });
+	await dispatch("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 0 });
+	const inFlight = dispatch("context_with_system", { type: "context_with_system", messages: [prompt("why?")] });
+	await started;
+	const beforeEmits = fake.emitted.length;
+	const beforeReads = branch.mock.calls.length;
+	await dispatch("session_shutdown", { type: "session_shutdown" });
+
+	expect(signal?.aborted).toBe(true);
+	expect(fake.emitted).toHaveLength(beforeEmits);
+	expect(branch).toHaveBeenCalledTimes(beforeReads);
+	expect(fake.appended).toEqual([]);
+	resolveAnswer?.(answered(question));
+	await inFlight;
+	expect(fake.emitted).toHaveLength(beforeEmits);
+	expect(fake.appended).toEqual([]);
+});
+
 test("round-open cancels the summary in flight before the scorer reads the request", async () => {
 	const { summarizer, signals, requests, dispatch } = drive();
 	summarizer.answer("hang");

@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import { createConversationSummaryState } from "../../../src/app/extension/conversation-summary-state.js";
 import { createSessionActivation } from "../../../src/app/extension/session-activation.js";
 import { createSessionConfig } from "../../../src/config/session-config.js";
 import { DEFAULT_TAIKNR_CONFIG } from "../../../src/config/taiknr-config.js";
@@ -273,6 +274,40 @@ test("a late old scoring cannot clear a running successor", () => {
 	]);
 	newIndicator(false, 0);
 	expect(events.at(-1)).toEqual({ running: false, ids: 0 });
+});
+
+test("terminal shutdown prevents later selections from restoring or publishing", () => {
+	const session = createSessionConfig();
+	session.assign({ status: "ready", config: DEFAULT_TAIKNR_CONFIG });
+	const events: string[] = [];
+	const activation = createSessionActivation(
+		session,
+		() => {},
+		() => {
+			events.push("indicator");
+		},
+	);
+	const summary = createConversationSummaryState();
+	activation.shutdown(summary);
+	const selected = { provider: "p", id: "model" };
+	activation.select(selected, selected, undefined, {
+		readLeafId: () => {
+			events.push("leaf");
+			return undefined;
+		},
+		restore: () => {
+			events.push("restore");
+		},
+		initialize: () => {
+			events.push("display");
+		},
+		revoke: () => {
+			events.push("revoke");
+		},
+	});
+
+	expect(session.isActive()).toBe(false);
+	expect(events).toEqual([]);
 });
 
 test("a failed selection restore latches the cause and refuses later retries", () => {

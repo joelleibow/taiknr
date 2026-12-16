@@ -40,14 +40,25 @@ export interface FailureNotifier {
 /** The five outcomes a summary write resolves to. */
 export type SummaryWriteOutcome = "stored" | "cancelled" | "superseded" | "shutdown" | "failed";
 
+export interface SummaryPreparation {
+	readonly outcome: SummaryWriteOutcome;
+	readonly text: string | undefined;
+	canCommit(): boolean;
+	complete(committed: boolean): void;
+}
+
 /**
- * The session's summary, keyed on the entry id the summary was written for. `write` resolves to the
- * call's outcome; the five outcomes are `SummaryWriteOutcome`'s. `cancel` ends the request in flight,
- * `restore` replaces or clears the text the state holds, and `shutdown` ends the session's summary for good.
+ * A session summary keyed on its assistant entry. `write` prepares a generation-bound result; only
+ * successful completion exposes its text. `cancel` ends the request in flight, `restore` replaces or
+ * clears the text, and `shutdown` ends the session's summary for good.
  */
 export interface ConversationSummaryState {
 	current(): { key: string; text: string } | undefined;
-	write(key: string, produce: (signal: AbortSignal) => Promise<string | undefined>): Promise<SummaryWriteOutcome>;
+	write(
+		key: string,
+		produce: (signal: AbortSignal) => Promise<string | undefined>,
+		authorized: () => boolean,
+	): Promise<SummaryPreparation>;
 	cancel(): void;
 	restore(key: string, text: string): void;
 	restore(): void;

@@ -139,7 +139,7 @@ function summaryOf(seeded?: { key: string; text: string }) {
 	let current = seeded;
 	const summary: ConversationSummaryState = {
 		current: () => current,
-		write: async () => "stored",
+		write: async () => ({ outcome: "failed", text: undefined, canCommit: () => false, complete: () => {} }),
 		cancel: () => {},
 		restore: (key?: string, text?: string) => {
 			if (key === undefined || text === undefined) {
