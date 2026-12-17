@@ -29,6 +29,7 @@ import {
 	TAIKNR_PREVIOUS_REQUEST_TYPE,
 	TAIKNR_ROUND_RECORD_TYPE,
 } from "../../../src/domain/conversation-record.js";
+import { emptyState } from "../../../src/domain/conversation-state.js";
 import {
 	readArchiveBatchesFromBranch,
 	TAIKNR_ARCHIVE_BATCH_TYPE,
@@ -1072,6 +1073,7 @@ function busSession(
 	options: {
 		afterTaiknr?: InlineExtension[];
 		beforeTaiknr?: InlineExtension[];
+		initialModel?: "active" | "listed";
 		settings?: Parameters<typeof SettingsManager.inMemory>[0];
 	} = {},
 ) {
@@ -1505,4 +1507,121 @@ test("a compaction proposed before taiknr's drafts counts the just-committed ite
 	expect(errors).toEqual([]);
 	expect(pushesIn(bus).length).toBeGreaterThan(before);
 	expect(lastPush(bus)?.pendingArchive).toBe(0);
+});
+
+test("listed session opens the bus, freezes it through a prompt, and refreshes on activation", async () => {
+	writeClassifierAgentConfig(agentDirectory, { disabledModels: ["faux/listed"] });
+	const { bus, session } = busSession({ initialModel: "listed" });
+	const { errors, faux, session: agent } = await session;
+	expect(bus.registrations).toHaveLength(1);
+	expect(bus.order).toEqual(["registration", ...Array(19).fill("update")]);
+	const opening = [...bus.updates];
+	queueToolRun(faux);
+	await agent.prompt("run while listed");
+	expect(bus.updates).toEqual(opening);
+	expect(sideStoreBatches(agent)).toEqual([]);
+	expect(contextEdits(agent)).toEqual([]);
+	await agent.setModel(fauxModel(faux, "active"));
+	expect(bus.registrations).toHaveLength(1);
+	expect(bus.updates).toHaveLength(38);
+	expect(errors).toEqual([]);
+});
+
+test("listed gap preserves live accrual and pending image through resume", async () => {
+	writeClassifierAgentConfig(agentDirectory, { disabledModels: ["faux/listed"] });
+	let provider: FauxProviderHandle;
+	const seed: InlineExtension = (pi) => {
+		pi.on("session_start", () =>
+			pi.appendEntry(TAIKNR_ROUND_RECORD_TYPE, {
+				deltas: { ...emptyState().round, heldBack: 300 },
+				path: { turnOrdinal: 0, recalledTurns: {} },
+			}),
+		);
+	};
+	const switchAfterTool: InlineExtension = (pi) => {
+		pi.on("turn_end", async (event) => {
+			if (event.toolResults.some(({ toolCallId }) => toolCallId === "second-tool"))
+				await pi.setModel(fauxModel(provider, "listed"));
+		});
+	};
+	const { bus, session } = busSession({ initialModel: "listed", beforeTaiknr: [seed], afterTaiknr: [switchAfterTool] });
+	const { errors, faux, session: agent, state } = await session;
+	provider = faux;
+	expect(lastField(bus, "tokensHeldBack")).toBe(300);
+	await agent.setModel(fauxModel(faux, "active"));
+	expect(lastField(bus, "tokensHeldBack")).toBe(300);
+	queueToolRun(faux);
+	await agent.prompt("first tool");
+	const first = sideStoreBatches(agent)[0][0];
+	const held = first.outputSize - first.stubSize;
+	expect(held).toBeGreaterThan(0);
+	const rounds = roundRecords(agent).length;
+	const batches = sideStoreBatches(agent).length;
+	state.abortInTool = true;
+	faux.setResponses([
+		fauxAssistantMessage([fauxToolCall("big_out", {}, { id: "second-tool" })], { stopReason: "toolUse" }),
+	]);
+	await agent.prompt("second tool");
+	const pending = latestToolResultEntryId(agent);
+	expect(roundRecords(agent)).toHaveLength(rounds);
+	expect(sideStoreBatches(agent)).toHaveLength(batches);
+	await agent.setModel(fauxModel(faux, "active"));
+	expect(lastField(bus, "tokensHeldBack")).toBe(300 + held);
+	expect(Number(lastField(bus, "pendingArchive"))).toBeGreaterThan(0);
+	state.abortInTool = false;
+	faux.setResponses([fauxAssistantMessage([fauxText("done")], { stopReason: "stop" })]);
+	await agent.prompt("settle pending");
+	const last = roundRecords(agent).at(-1);
+	if (!isValidRoundRecord(last)) throw new Error("invalid final round");
+	expect(last.deltas.heldBack).toBe(2 * held);
+	expect(lastField(bus, "tokensHeldBack")).toBe(300 + 2 * held);
+	expect(
+		sideStoreBatches(agent)
+			.flat()
+			.filter(({ id }) => id === pending),
+	).toHaveLength(1);
+	expect(contextEdits(agent).find(({ targetId }) => targetId === pending)?.replacement?.content).toContainEqual(IMAGE);
+	expect(errors).toEqual([]);
+});
+
+test("fresh provider lifetimes isolate failed eligible and listed starts", async () => {
+	writeClassifierAgentConfig(agentDirectory, { disabledModels: ["faux/listed"] });
+	const prior = busSession();
+	expect((await prior.session).errors).toEqual([]);
+	expect(prior.bus.registrations).toHaveLength(1);
+	const cause = new Error("initial branch failed");
+	let restore: (() => void) | undefined;
+	const fail: InlineExtension = (pi) => {
+		pi.on("session_start", (_event, ctx) => {
+			const manager = ctx.sessionManager;
+			const original = manager.getBranch;
+			let failed = false;
+			manager.getBranch = () => {
+				if (!failed) {
+					failed = true;
+					throw cause;
+				}
+				return original.call(manager);
+			};
+			restore = () => {
+				manager.getBranch = original;
+			};
+		});
+	};
+	const recover: InlineExtension = (pi) => {
+		pi.on("session_start", () => restore?.());
+	};
+	const failed = busSession({ beforeTaiknr: [fail], afterTaiknr: [recover] });
+	const broken = await failed.session;
+	expect(failed.bus.registrations).toEqual([]);
+	expect(failed.bus.updates).toEqual([]);
+	expect(broken.errors).toHaveLength(1);
+	expect(broken.errors[0]).toMatchObject({
+		event: "session_start",
+		error: expect.stringContaining("Conversation activation restore failed at session_start for faux/active"),
+	});
+	const fresh = busSession({ initialModel: "listed" });
+	expect((await fresh.session).errors).toEqual([]);
+	expect(fresh.bus.registrations).toHaveLength(1);
+	expect(fresh.bus.updates).toHaveLength(19);
 });

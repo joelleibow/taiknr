@@ -6,7 +6,8 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import taiknr from "../../../src/app/extension/taiknr.js";
 import { CONFIG_FILE_NAME } from "../../../src/config/taiknr-config.js";
 import { TAIKNR_ROUND_RECORD_TYPE, TAIKNR_SUMMARY_ENTRY_TYPE } from "../../../src/domain/conversation-record.js";
-import { TAIKNR_SIDE_STORE_TYPE } from "../../../src/infra/adapters/pi-archive-adapter.js";
+import { emptyState } from "../../../src/domain/conversation-state.js";
+import { TAIKNR_ARCHIVE_BATCH_TYPE, TAIKNR_SIDE_STORE_TYPE } from "../../../src/infra/adapters/pi-archive-adapter.js";
 import { readPiTotal } from "../../../src/infra/adapters/pi-session-totals-adapter.js";
 import { createContextStub, createFakePi, type FakePi } from "../../support/fake-pi.js";
 import {
@@ -176,7 +177,7 @@ test("a fresh session clears the previous session's recall cache", async () => {
 	expect(classify).toHaveBeenCalledTimes(2);
 });
 
-test("listed startup stays silent and first idle selection restores before one display installation", () => {
+test("listed startup publishes before first activation, which refreshes without redeclaring", () => {
 	writeFileSync(join(agentDirectory, CONFIG_FILE_NAME), JSON.stringify({ disabledModels: ["p/listed"] }));
 	const fake = createFakePi();
 	const listed = { provider: "p", id: "listed" };
@@ -184,6 +185,12 @@ test("listed startup stays silent and first idle selection restores before one d
 	const listedContext = createContextStub({ cwd: workDirectory, trusted: false, model: listed });
 	const nextContext = createContextStub({ cwd: workDirectory, trusted: false, model: next });
 	const reads: number[] = [];
+	const openingReads: number[] = [];
+	const openingBranch = listedContext.sessionManager.getBranch.bind(listedContext.sessionManager);
+	vi.spyOn(listedContext.sessionManager, "getBranch").mockImplementation(() => {
+		openingReads.push(fake.emitted.length);
+		return openingBranch();
+	});
 	const readBranch = nextContext.sessionManager.getBranch.bind(nextContext.sessionManager);
 	vi.spyOn(nextContext.sessionManager, "getBranch").mockImplementation(() => {
 		reads.push(fake.emitted.length);
@@ -193,14 +200,21 @@ test("listed startup stays silent and first idle selection restores before one d
 	for (const registration of fake.registered.filter(({ event }) => event === "session_start")) {
 		registration.handler({ type: "session_start", reason: "startup" }, listedContext);
 	}
-	expect(fake.emitted).toEqual([]);
+	expect(fake.emitted.filter(({ channel }) => channel === "jefferson:registration")).toHaveLength(1);
+	expect(fake.emitted.filter(({ channel }) => channel === "jefferson:update")).toHaveLength(19);
+	expect(openingReads).toEqual([1]);
+	expect(fake.emitted.slice(-2).map(({ data }) => data)).toEqual([
+		expect.objectContaining({ field: "recallRunning", value: false }),
+		expect.objectContaining({ field: "recallIds", value: 0 }),
+	]);
+	expect(fake.appended).toEqual([]);
 	for (const registration of fake.registered.filter(({ event }) => event === "model_select")) {
 		registration.handler({ type: "model_select", model: next, previousModel: listed, source: "set" }, nextContext);
 	}
 	expect(fake.emitted.filter(({ channel }) => channel === "jefferson:registration")).toHaveLength(1);
-	expect(fake.emitted.filter(({ channel }) => channel === "jefferson:update")).toHaveLength(19);
-	expect(reads[0]).toBe(0);
-	expect(reads).toContain(1);
+	expect(fake.emitted.filter(({ channel }) => channel === "jefferson:update")).toHaveLength(38);
+	expect(reads[0]).toBe(20);
+	expect(fake.appended).toEqual([]);
 });
 
 test("first activation declares synchronously after restore and before display reads", async () => {
@@ -835,6 +849,11 @@ test("pending activation survives both settlement callbacks and an idle gap", as
 		});
 		const getBranch = ctx.sessionManager.getBranch.bind(ctx.sessionManager);
 		const getEntries = ctx.sessionManager.getEntries.bind(ctx.sessionManager);
+		const getUsage = ctx.getContextUsage.bind(ctx);
+		ctx.getContextUsage = () => {
+			reads++;
+			return getUsage();
+		};
 		Object.assign(ctx.sessionManager, {
 			getBranch: () => {
 				reads++;
@@ -855,6 +874,10 @@ test("pending activation survives both settlement callbacks and an idle gap", as
 		return results;
 	};
 	await dispatch("session_start", { type: "session_start", reason: "startup" }, context(listed));
+	expect(fake.emitted.filter(({ channel }) => channel === "jefferson:registration")).toHaveLength(1);
+	expect(fake.emitted.filter(({ channel }) => channel === "jefferson:update")).toHaveLength(19);
+	const opening = [...fake.emitted];
+	const openingReads = reads;
 	await dispatch("turn_start", { type: "turn_start", turnIndex: 0, timestamp: 0 }, context(listed));
 	await dispatch(
 		"model_select",
@@ -879,8 +902,8 @@ test("pending activation survives both settlement callbacks and an idle gap", as
 	expect(notices).toHaveLength(3);
 	for (const notice of notices) expect(notice).toContain("next turn");
 	expect(fake.appended).toEqual([]);
-	expect(fake.emitted).toEqual([]);
-	expect(reads).toBe(0);
+	expect(fake.emitted).toEqual(opening);
+	expect(reads).toBe(openingReads);
 });
 
 test("an unlisted switch reuses recall and counts the classifier cost once", async () => {
@@ -2117,4 +2140,142 @@ test("figures-request's push follows the scoring that context.ts reports", async
 	expect(request).toContain("emit:recallRunning");
 	expect(request.filter((step) => step === "emit:contextTokens")).toHaveLength(1);
 	expect(request.indexOf("emit:contextTokens")).toBeGreaterThan(request.indexOf("emit:recallRunning"));
+});
+
+test("failed first activation retains the listed opening until a fresh start", async () => {
+	writeFileSync(join(agentDirectory, CONFIG_FILE_NAME), JSON.stringify({ disabledModels: ["p/listed"] }));
+	const fake = createFakePi();
+	const listed = { provider: "p", id: "listed" };
+	const active = { provider: "p", id: "active" };
+	const notices: string[] = [];
+	const opening = createContextStub({ cwd: workDirectory, trusted: false, model: listed });
+	const eligible = createContextStub({
+		cwd: workDirectory,
+		trusted: false,
+		model: active,
+		notify: (message) => notices.push(message),
+	});
+	const original = eligible.sessionManager.getBranch.bind(eligible.sessionManager);
+	const cause = new Error("first branch read failed");
+	let count = 0;
+	vi.spyOn(eligible.sessionManager, "getBranch").mockImplementation(() => {
+		if (count++ === 0) throw cause;
+		return original();
+	});
+	taiknr(fake.pi);
+	const dispatch = (event: string, payload: unknown, ctx: typeof eligible) => {
+		for (const registration of fake.registered.filter(({ event: name }) => name === event))
+			registration.handler(payload, ctx);
+	};
+	dispatch("session_start", { type: "session_start", reason: "startup" }, opening);
+	const initial = [...fake.emitted];
+	let failure: unknown;
+	try {
+		dispatch("model_select", { type: "model_select", model: active, previousModel: listed, source: "set" }, eligible);
+	} catch (error) {
+		failure = error;
+	}
+	expect(failure).toBeInstanceOf(Error);
+	expect((failure as Error).message).toContain("Conversation activation restore failed at model_select for p/active");
+	expect((failure as Error).cause).toBe(cause);
+	expect(fake.emitted).toEqual(initial);
+	const command = fake.commands[0].options as { handler: (args: string, ctx: unknown) => Promise<void> };
+	await command.handler("session", eligible);
+	expect(notices.at(-1)).toContain("conversation restore failed");
+	dispatch("model_select", { type: "model_select", model: active, previousModel: listed, source: "set" }, eligible);
+	expect(count).toBe(1);
+	expect(fake.emitted).toEqual(initial);
+	dispatch("session_start", { type: "session_start", reason: "reload" }, eligible);
+	expect(fake.emitted.filter(({ channel }) => channel === "jefferson:registration")).toHaveLength(1);
+	expect(fake.emitted.filter(({ channel }) => channel === "jefferson:update")).toHaveLength(38);
+});
+
+test("first activation refreshes the rebuilt marked archive without redeclaring", () => {
+	writeFileSync(join(agentDirectory, CONFIG_FILE_NAME), JSON.stringify({ disabledModels: ["p/listed"] }));
+	const fake = createFakePi();
+	const listed = { provider: "p", id: "listed" };
+	const active = { provider: "p", id: "active" };
+	const manager = SessionManager.inMemory();
+	const id = manager.appendMessage({
+		role: "toolResult",
+		toolCallId: "call",
+		toolName: "bash",
+		content: [{ type: "text", text: "raw output" }],
+		isError: false,
+		timestamp: 0,
+	});
+	const stub = `[archived ${id}]`;
+	manager.appendCustomEntry(TAIKNR_ARCHIVE_BATCH_TYPE, [
+		{
+			id,
+			toolName: "bash",
+			argsSummary: "",
+			stub,
+			isError: false,
+			outputSize: 20,
+			stubSize: 1,
+			measured: true,
+			stubbedAtTurn: 2,
+		},
+	]);
+	const kept = manager.appendMessage({ role: "user", content: "retained", timestamp: 0 });
+	manager.appendCustomEntry(TAIKNR_ROUND_RECORD_TYPE, {
+		deltas: { ...emptyState().round, heldBack: 100 },
+		path: { turnOrdinal: 7, recalledTurns: { [id]: 1 } },
+	});
+	manager.appendCompaction("summary", kept, 100);
+	manager.appendContextEdit(id, { content: [{ type: "text", text: stub }] });
+	const opening = createContextStub({ cwd: workDirectory, trusted: false, model: listed });
+	const eligible = createContextStub({
+		cwd: workDirectory,
+		trusted: false,
+		model: active,
+		branch: manager.getBranch(),
+		entries: manager.getEntries(),
+		contextWindow: 2000,
+	});
+	taiknr(fake.pi);
+	for (const registration of fake.registered.filter(({ event }) => event === "session_start"))
+		registration.handler({ type: "session_start", reason: "startup" }, opening);
+	const offset = fake.emitted.length;
+	for (const registration of fake.registered.filter(({ event }) => event === "model_select"))
+		registration.handler({ type: "model_select", model: active, previousModel: listed, source: "set" }, eligible);
+	const updates = fake.emitted.slice(offset);
+	expect(fake.emitted.filter(({ channel }) => channel === "jefferson:registration")).toHaveLength(1);
+	expect(updates).toHaveLength(19);
+	expect(updates.every(({ channel }) => channel === "jefferson:update")).toBe(true);
+	expect(updates.map(({ data }) => (data as { field: string }).field)).toEqual([
+		"contextTokens",
+		"contextPercent",
+		"tokensHeldBackTurn",
+		"tokensHeldBack",
+		"pendingArchive",
+		"sizesMeasured",
+		"sizesEstimated",
+		"stubActiveTurns",
+		"stubSavingDollars",
+		"rewriteDollars",
+		"recallDollars",
+		"savingDollars",
+		"spendDollars",
+		"trueTotalDollars",
+		"taiknrLessTotalDollars",
+		"unreportedCalls",
+		"unpricedCalls",
+		"recallRunning",
+		"recallIds",
+	]);
+	expect(updates.slice(-2).map(({ data }) => data)).toEqual([
+		expect.objectContaining({ field: "recallRunning", value: false }),
+		expect.objectContaining({ field: "recallIds", value: 0 }),
+	]);
+	const value = (field: string) =>
+		(updates.find(({ data }) => (data as { field: string }).field === field)?.data as { value: number } | undefined)
+			?.value;
+	expect(value("sizesMeasured")).toBe(1);
+	expect(value("sizesEstimated")).toBe(0);
+	expect(value("stubActiveTurns")).toBe(4);
+	expect(value("tokensHeldBackTurn")).toBe(0);
+	expect(value("pendingArchive")).toBe(0);
+	expect(value("tokensHeldBack")).toBe(100);
 });

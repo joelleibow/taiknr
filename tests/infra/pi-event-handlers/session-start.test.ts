@@ -2,14 +2,17 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import {
+	buildSessionProjection,
 	CONFIG_DIR_NAME,
 	type ExtensionContext,
+	estimateTokens,
 	type SessionEntry,
 	SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { createConversationStateHolder } from "../../../src/app/extension/conversation-state-holder.js";
 import { createConversationSummaryState } from "../../../src/app/extension/conversation-summary-state.js";
+import { createDisplayHolder } from "../../../src/app/extension/display-holder.js";
 import { createGatedPi } from "../../../src/app/extension/handler-gate.js";
 import { createSessionActivation } from "../../../src/app/extension/session-activation.js";
 import {
@@ -24,8 +27,13 @@ import {
 	TaiknrConfigError,
 } from "../../../src/config/taiknr-config.js";
 import type { ArchivedItem, ArchivedToolOutput } from "../../../src/domain/archived-output.js";
-import { TAIKNR_ROUND_RECORD_TYPE } from "../../../src/domain/conversation-record.js";
+import {
+	TAIKNR_PREVIOUS_REQUEST_TYPE,
+	TAIKNR_ROUND_RECORD_TYPE,
+	TAIKNR_SUMMARY_ENTRY_TYPE,
+} from "../../../src/domain/conversation-record.js";
 import { emptyState } from "../../../src/domain/conversation-state.js";
+import { createJeffersonActivation } from "../../../src/infra/adapters/jefferson-activation.js";
 import {
 	InMemoryArchiveStore,
 	readEligibleArchivedIds,
@@ -688,4 +696,297 @@ test("a pending item the live compaction marked carries the same mark when the s
 
 	expect(conversation.current().marks.get(archivedId)).toEqual(liveMark);
 	expect(readEligibleArchivedIds(manager.getBranch()).has(archivedId)).toBe(true);
+});
+
+function publishingStart() {
+	const fake = createFakePi();
+	const session = createSessionConfig();
+	const conversation = createConversationStateHolder();
+	const summary = createConversationSummaryState();
+	const store = new InMemoryArchiveStore();
+	const displays = createDisplayHolder();
+	const activation = createSessionActivation(
+		session,
+		() => {},
+		() => {},
+	);
+	const initialize = createJeffersonActivation({ config: session, displays, conversation, store });
+	registerSessionStartHandler(fake.pi, {
+		store,
+		session,
+		conversation,
+		summary,
+		activation,
+		initialize: (ctx, opening) => initialize(fake.pi, ctx, opening),
+		revoke: () => {},
+		beginSession: () => {},
+	});
+	return { fake, session, conversation, summary, store, displays };
+}
+
+function listedContext(
+	options: { branch?: SessionEntry[]; entries?: SessionEntry[]; tokens?: number; contextWindow?: number } = {},
+) {
+	return createContextStub({ cwd: workDirectory, trusted: false, model: { provider: "p", id: "listed" }, ...options });
+}
+
+function reports(fake: ReturnType<typeof createFakePi>) {
+	return fake.emitted
+		.filter(({ channel }) => channel === "jefferson:update")
+		.map(({ data }) => {
+			const { field, value } = data as { field: string; value: number | boolean };
+			return [field, value];
+		});
+}
+
+test("listed start publishes its own captured opening without installing operational state", () => {
+	agentConfigFile('{"disabledModels":["p/listed"]}');
+	const { fake, session, store, conversation } = publishingStart();
+	store.addBatch([item("retained")]);
+	const before = conversation.current();
+	const first = listedContext({ branch: [], entries: [], tokens: 42, contextWindow: 1000 });
+	const reads = [
+		vi.spyOn(first.sessionManager, "getBranch"),
+		vi.spyOn(first.sessionManager, "getEntries"),
+		vi.spyOn(first, "getContextUsage"),
+	];
+	startSession(fake, first);
+	expect(fake.emitted.filter(({ channel }) => channel === "jefferson:registration")).toHaveLength(1);
+	expect(reports(fake)).toHaveLength(19);
+	for (const read of reads) expect(read).toHaveBeenCalledTimes(1);
+	expect(session.isActive()).toBe(false);
+	expect(conversation.current()).toBe(before);
+	expect(store.getAll()).toEqual([item("retained")]);
+	const manager = SessionManager.inMemory();
+	const root = manager.appendMessage({ role: "user", content: "root", timestamp: 0 });
+	manager.appendCustomEntry(TAIKNR_ROUND_RECORD_TYPE, {
+		deltas: { ...emptyState().round, heldBack: 222 },
+		path: { turnOrdinal: 1, recalledTurns: {} },
+	});
+	manager.branch(root);
+	startSession(
+		fake,
+		listedContext({ branch: manager.getBranch(), entries: manager.getEntries(), tokens: 84, contextWindow: 1000 }),
+	);
+	expect(fake.emitted.filter(({ channel }) => channel === "jefferson:registration")).toHaveLength(1);
+	expect(reports(fake)).toHaveLength(38);
+	expect(
+		reports(fake)
+			.filter(([field]) => field === "contextTokens")
+			.map(([, value]) => value),
+	).toEqual([42, 84]);
+	expect(
+		reports(fake)
+			.filter(([field]) => field === "tokensHeldBack")
+			.map(([, value]) => value),
+	).toEqual([0, 222]);
+	expect(conversation.current()).toBe(before);
+	expect(store.getAll()).toEqual([item("retained")]);
+});
+
+test("listed opening read failure reports the model and original cause without updates", () => {
+	agentConfigFile('{"disabledModels":["p/listed"]}');
+	const { fake, session, displays } = publishingStart();
+	const logs = spyOnConsole();
+	const ctx = listedContext();
+	const cause = new Error("branch broke");
+	vi.spyOn(ctx.sessionManager, "getBranch").mockImplementation(() => {
+		throw cause;
+	});
+	let failure: unknown;
+	try {
+		startSession(fake, ctx);
+	} catch (error) {
+		failure = error;
+	}
+	expect(failure).toBeInstanceOf(Error);
+	expect((failure as Error).message).toBe(
+		"taiknr display publication failed at session_start for p/listed: branch broke; figures may be missing or stale; switch to an eligible model or run /reload when idle",
+	);
+	expect((failure as Error).cause).toBe(cause);
+	expect(fake.emitted.map(({ channel }) => channel)).toEqual(["jefferson:registration"]);
+	expect(displays.hasDisplay()).toBe(true);
+	expect(session.decision.status).toBe("model-listed");
+	for (const log of logs) expect(log).not.toHaveBeenCalled();
+});
+
+test("a nonfinite opening is contextual and a later start refreshes the installed display", () => {
+	agentConfigFile('{"disabledModels":["p/listed"]}');
+	const { fake, session } = publishingStart();
+	const logs = spyOnConsole();
+	let failure: unknown;
+	try {
+		startSession(fake, listedContext({ tokens: Number.NaN, contextWindow: 1000 }));
+	} catch (error) {
+		failure = error;
+	}
+	expect(failure).toBeInstanceOf(Error);
+	const cause = (failure as Error).cause;
+	expect(cause).toBeInstanceOf(Error);
+	expect((failure as Error).message).toBe(
+		`taiknr display publication failed at session_start for p/listed: ${(cause as Error).message}; figures may be missing or stale; switch to an eligible model or run /reload when idle`,
+	);
+	expect((cause as Error).message).toContain("context.tokens is NaN");
+	expect(fake.emitted.map(({ channel }) => channel)).toEqual(["jefferson:registration"]);
+	expect(session.decision.status).toBe("model-listed");
+	startSession(fake, listedContext({ tokens: 90, contextWindow: 1000 }));
+	expect(fake.emitted.filter(({ channel }) => channel === "jefferson:registration")).toHaveLength(1);
+	expect(reports(fake)).toHaveLength(19);
+	for (const log of logs) expect(log).not.toHaveBeenCalled();
+});
+
+test("listed opening publishes pruned archive and file figures without installing them", () => {
+	agentConfigFile('{"disabledModels":["p/listed"]}');
+	const { fake, store, conversation, summary, session } = publishingStart();
+	store.addBatch([item("retained")]);
+	summary.restore("prior", "retained summary");
+	conversation.update((state) => ({ ...state, turnOrdinal: 99 }));
+	const before = conversation.current();
+	const manager = SessionManager.inMemory();
+	const a = manager.appendMessage(toolResultMessage("a", [{ type: "text", text: "A" }]));
+	const b = manager.appendMessage(toolResultMessage("b", [{ type: "text", text: "B" }]));
+	manager.appendCustomEntry(TAIKNR_ARCHIVE_BATCH_TYPE, [
+		persistedItem(a),
+		{ ...persistedItem(b), outputSize: 20, stubSize: 1, measured: true, stubbedAtTurn: 2 },
+	]);
+	manager.appendCompaction("first", b, 100);
+	const c = manager.appendMessage(toolResultMessage("c", [{ type: "text", text: "C" }]));
+	manager.appendCustomEntry(TAIKNR_ARCHIVE_BATCH_TYPE, [{ ...persistedItem(c), stubSize: -1 }]);
+	manager.appendCustomEntry(TAIKNR_ROUND_RECORD_TYPE, {
+		deltas: { ...emptyState().round, heldBack: 100, stubSavingDollars: 2 },
+		path: { turnOrdinal: 7, recalledTurns: { [b]: 1 } },
+	});
+	manager.appendCompaction("second", c, 100);
+	const response = manager.appendMessage({
+		role: "assistant",
+		content: [{ type: "text", text: "done" }],
+		api: "openai-completions",
+		provider: "p",
+		model: "listed",
+		usage: {
+			input: 10,
+			output: 2,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 12,
+			cost: { input: 10, output: 0, cacheRead: 0, cacheWrite: 0, total: 10 },
+		},
+		stopReason: "stop",
+		timestamp: 0,
+	});
+	manager.appendCustomEntry(TAIKNR_PREVIOUS_REQUEST_TYPE, {
+		assistantEntryId: response,
+		recalledIds: [],
+		blockState: null,
+		heldBack: -20,
+	});
+	manager.appendCustomEntry(TAIKNR_SUMMARY_ENTRY_TYPE, {
+		assistantEntryId: response,
+		text: "file summary",
+		spendDollars: 0.25,
+	});
+	manager.appendCustomEntry(TAIKNR_SUMMARY_ENTRY_TYPE, {
+		assistantEntryId: "older",
+		text: "unreported",
+		unreportedCall: { kind: "chat", provider: "p", model: "m", sentSize: 1 },
+	});
+	manager.appendContextEdit(b, { content: [{ type: "text", text: `[archived ${b}]` }] });
+	const leaf = manager.appendCustomEntry(TAIKNR_ROUND_RECORD_TYPE, {
+		deltas: emptyState().round,
+		path: { turnOrdinal: 10, recalledTurns: {} },
+	});
+	manager.appendCustomEntry(TAIKNR_ROUND_RECORD_TYPE, {
+		deltas: { ...emptyState().round, heldBack: 200 },
+		path: { turnOrdinal: 1, recalledTurns: {} },
+	});
+	manager.branch(leaf);
+	startSession(
+		fake,
+		listedContext({ branch: manager.getBranch(), entries: manager.getEntries(), contextWindow: 2000 }),
+	);
+	expect(reports(fake)).toEqual([
+		["contextTokens", 12],
+		["contextPercent", 0.6],
+		["tokensHeldBackTurn", -20],
+		["tokensHeldBack", 300],
+		["pendingArchive", 0],
+		["sizesMeasured", 1],
+		["sizesEstimated", 1],
+		["stubActiveTurns", 4],
+		["stubSavingDollars", 2],
+		["rewriteDollars", 0],
+		["recallDollars", 0],
+		["savingDollars", 2],
+		["spendDollars", 0.25],
+		["trueTotalDollars", 10.25],
+		["taiknrLessTotalDollars", 12],
+		["unreportedCalls", 1],
+		["unpricedCalls", 0],
+		["recallRunning", false],
+		["recallIds", 0],
+	]);
+	expect(conversation.current()).toBe(before);
+	expect(store.getAll()).toEqual([item("retained")]);
+	expect(summary.current()).toEqual({ key: "prior", text: "retained summary" });
+	expect(session.isActive()).toBe(false);
+});
+
+test("listed opening anchors context at compaction before a later prompt", () => {
+	agentConfigFile('{"disabledModels":["p/listed"]}');
+	const { fake } = publishingStart();
+	const manager = SessionManager.inMemory();
+	const kept = manager.appendMessage({ role: "user", content: "kept", timestamp: 0 });
+	const cut = manager.appendCompaction("history summary", kept, 100);
+	manager.appendMessage({ role: "user", content: "later prompt ".repeat(300), timestamp: 1 });
+	const branch = manager.getBranch();
+	const count = buildSessionProjection(branch, cut).messages.reduce((sum, message) => sum + estimateTokens(message), 0);
+	startSession(fake, listedContext({ branch, contextWindow: 2000 }));
+	expect(reports(fake)).toContainEqual(["contextTokens", count]);
+	expect(reports(fake)).toContainEqual(["contextPercent", (count / 2000) * 100]);
+});
+
+test("listed startup with publishing off skips display-only host reads", () => {
+	agentConfigFile('{"disabledModels":["p/listed"],"jeffersonInstruments":false}');
+	const { fake, session, displays } = publishingStart();
+	const ctx = createContextStub({ cwd: workDirectory, trusted: false, hostReadsThrow: true });
+	Object.defineProperty(ctx, "model", { value: { provider: "p", id: "listed" } });
+	expect(() => startSession(fake, ctx)).not.toThrow();
+	expect(session.decision.status).toBe("model-listed");
+	expect(session.isActive()).toBe(false);
+	expect(displays.hasDisplay()).toBe(false);
+	expect(fake.emitted).toEqual([]);
+});
+
+test("absent selection activates even when unknown unknown is listed", () => {
+	agentConfigFile('{"disabledModels":["unknown/unknown"]}');
+	const { fake, session } = publishingStart();
+	const ctx = createContextStub({ cwd: workDirectory, trusted: false });
+	Object.defineProperty(ctx, "model", { value: undefined });
+	startSession(fake, ctx);
+	expect(session.decision.status).toBe("active");
+	expect(session.isActive()).toBe(true);
+	expect(fake.emitted.filter(({ channel }) => channel === "jefferson:registration")).toHaveLength(1);
+	expect(reports(fake)).toHaveLength(19);
+});
+
+test("literal unknown unknown preserves a non-Error publication failure", () => {
+	agentConfigFile('{"disabledModels":["unknown/unknown"]}');
+	const { fake, session } = publishingStart();
+	const ctx = createContextStub({ cwd: workDirectory, trusted: false, model: { provider: "unknown", id: "unknown" } });
+	vi.spyOn(ctx.sessionManager, "getBranch").mockImplementation(() => {
+		throw 77;
+	});
+	let failure: unknown;
+	try {
+		startSession(fake, ctx);
+	} catch (error) {
+		failure = error;
+	}
+	expect(failure).toBeInstanceOf(Error);
+	expect((failure as Error).message).toBe(
+		"taiknr display publication failed at session_start for unknown/unknown: 77; figures may be missing or stale; switch to an eligible model or run /reload when idle",
+	);
+	expect((failure as Error).cause).toBe(77);
+	expect(fake.emitted.map(({ channel }) => channel)).toEqual(["jefferson:registration"]);
+	expect(session.decision.status).toBe("model-listed");
 });
