@@ -124,9 +124,14 @@ function readDerivation(
 	return { path, onPath, pruned, marks, heldIds, kept: keptBatches(batches, pruned) };
 }
 
-function startCalculation(records: Pick<RecordStore, "readFile">, onPath: ReturnType<typeof pathRecords>) {
+function startCalculation(
+	records: Pick<RecordStore, "readFile">,
+	onPath: ReturnType<typeof pathRecords>,
+	path: readonly PathEntry[],
+) {
 	const summaries = records.readFile(TAIKNR_SUMMARY_ENTRY_TYPE).filter(isValidSummaryEntry);
-	return { summaries, fileTotals: fileTotalsOf(records, summaries), path: onPath[onPath.length - 1]?.record.path };
+	const index = path.findLastIndex((entry) => entry.kind === "assistant" && isPreviousCandidate(entry.usage));
+	return { summaries, path: onPath[onPath.length - 1]?.record.path, index };
 }
 
 /** Derive a fresh start without mutating the operational holders or archive. */
@@ -136,9 +141,8 @@ export function deriveStart(deps: {
 	estimator: SizeEstimator;
 }): { state: ConversationState; items: ArchivedItem[] } {
 	const derived = readDerivation(deps.records, deps.sessionReader, []);
-	const start = startCalculation(deps.records, derived.onPath);
-	const index = derived.path.findLastIndex((entry) => entry.kind === "assistant" && isPreviousCandidate(entry.usage));
-	const previousRequest = rebuiltPrevious(derived.path, deps.records, index, false);
+	const start = startCalculation(deps.records, derived.onPath, derived.path);
+	const previousRequest = rebuiltPrevious(derived.path, deps.records, start.index, false);
 	const parts: RestoredParts = {
 		kind: "start",
 		marks: derived.marks,
@@ -146,7 +150,7 @@ export function deriveStart(deps: {
 		sigma: new Map(),
 		openingKey: undefined,
 		path: start.path,
-		fileTotals: start.fileTotals,
+		fileTotals: fileTotalsOf(deps.records, start.summaries),
 		previousRequest,
 	};
 	return { state: restored(emptyState(), parts), items: resolveArchivedItems(derived.kept, deps.estimator) };
@@ -170,58 +174,52 @@ export function restoreConversation(event: RestoreEvent, deps: RestoreConversati
 		return;
 	}
 
-	const start = event.kind === "start" ? startCalculation(deps.records, onPath) : undefined;
-	const summaries = start?.summaries ?? deps.records.readFile(TAIKNR_SUMMARY_ENTRY_TYPE).filter(isValidSummaryEntry);
-	const summary = summaryFor(summaries, deps.sessionReader.newestAssistantEntryId());
+	const start = startCalculation(deps.records, onPath, path);
+	const summary = summaryFor(start.summaries, deps.sessionReader.newestAssistantEntryId());
 	const openingKey = deps.sessionReader.latestPromptKey();
 	const sigma = epochSigmas(path);
-	const latest = start?.path ?? onPath[onPath.length - 1]?.record.path;
 	// The predecessor's read runs with the others, before the store or the state changes.
-	const lastCandidateIndex = path.findLastIndex(
-		(entry) => entry.kind === "assistant" && isPreviousCandidate(entry.usage),
-	);
-	const rebuilt = rebuiltPrevious(path, deps.records, lastCandidateIndex, true);
+	const rebuilt = rebuiltPrevious(path, deps.records, start.index, true);
 	const continued =
 		event.kind === "resume" &&
 		event.anchorLeafId !== undefined &&
 		path.some((entry) => entry.id === event.anchorLeafId);
 	const livePrevious = deps.conversation.current().previousRequest;
-	const lastCandidate = path[lastCandidateIndex];
+	const lastCandidate = path[start.index];
 	const previousRequest =
 		continued && livePrevious?.origin === "observed" && livePrevious.entryId === lastCandidate?.id
 			? livePrevious
 			: rebuilt;
 
+	const parts: RestoredParts =
+		event.kind === "start"
+			? {
+					kind: "start",
+					marks,
+					heldIds,
+					sigma,
+					openingKey,
+					path: start.path,
+					fileTotals: fileTotalsOf(deps.records, start.summaries),
+					previousRequest,
+				}
+			: event.kind === "resume"
+				? {
+						kind: "resume",
+						continued,
+						marks,
+						heldIds,
+						pruned,
+						sigma,
+						openingKey,
+						path: start.path,
+						previousRequest,
+					}
+				: { kind: "tree", marks, heldIds, pruned, sigma, openingKey, path: start.path, previousRequest };
+
 	hydrateArchiveStore(kept, deps.store, deps.estimator);
 	if (summary !== undefined) event.summary.restore(summary.key, summary.text);
 	else if (event.kind === "resume") event.summary.restore();
 
-	deps.conversation.update((state) => {
-		const parts: RestoredParts =
-			event.kind === "start"
-				? {
-						kind: "start",
-						marks,
-						heldIds,
-						sigma,
-						openingKey,
-						path: latest,
-						fileTotals: start?.fileTotals ?? foldTotals([], []),
-						previousRequest,
-					}
-				: event.kind === "resume"
-					? {
-							kind: "resume",
-							continued,
-							marks,
-							heldIds,
-							pruned,
-							sigma,
-							openingKey,
-							path: latest,
-							previousRequest,
-						}
-					: { kind: "tree", marks, heldIds, pruned, sigma, openingKey, path: latest, previousRequest };
-		return restored(state, parts);
-	});
+	deps.conversation.update((state) => restored(state, parts));
 }

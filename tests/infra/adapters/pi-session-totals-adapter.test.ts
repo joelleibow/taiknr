@@ -181,7 +181,9 @@ test("a captured branch reader stays fixed as the live branch advances", () => {
 	const branch = [userEntry("u1", "hello"), customEntry("c1", TAIKNR_SIDE_STORE_TYPE, batch)];
 	const captured = [...branch];
 	const fixed = createPiBranchReader(() => captured);
-	const live = createSessionReader(contextOf(branch));
+	const context = contextOf(branch);
+	context.sessionManager.getBranch = () => [...branch];
+	const live = createSessionReader(context);
 	expect(fixed.path()).toEqual(live.path());
 	expect(fixed.sideStoreBatches()).toEqual(live.sideStoreBatches());
 	expect(fixed.sideStoreBatches()).toEqual([batch]);

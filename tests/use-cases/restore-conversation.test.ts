@@ -1283,6 +1283,15 @@ test("A27 the predecessor is the last response carrying usage, whatever its stop
 	expect(skipped?.entryId).toBe("r1");
 });
 
+test("an opening skips a trailing zero-usage response when rebuilding the predecessor", () => {
+	const path = [user("u1"), assistant("r1", usageOf({ input: 1_000, output: 20 })), assistant("r2")];
+	const records = recordsOf({
+		pathPredecessors: [predecessorOf({ assistantEntryId: "r1" }), predecessorOf({ assistantEntryId: "r2" })],
+	});
+	const opening = deriveStart({ records, sessionReader: readerOf({ path }), estimator: ESTIMATOR });
+	expect(opening.state.previousRequest?.entryId).toBe("r1");
+});
+
 test("A28 a newer malformed matching entry is skipped and the earlier well-formed one rebuilds", () => {
 	const previous = restoredPredecessor({
 		path: [user("u1"), assistant("r2", usageOf({ input: 1_000 }))],

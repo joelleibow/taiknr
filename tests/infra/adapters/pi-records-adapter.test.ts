@@ -69,7 +69,8 @@ test("captured readers retain branch and file data when the live host advances",
 		() => fixedBranch,
 		() => fixedEntries,
 	);
-	const { store: live } = recordingHost({ branch, entries });
+	const options = { branch, entries };
+	const { store: live } = recordingHost(options);
 	const path = [
 		{ entryId: "p1", data: "invalid" },
 		{ entryId: "p3", data: 7 },
@@ -85,8 +86,8 @@ test("captured readers retain branch and file data when the live host advances",
 			() => [],
 		).readFile(RECORD),
 	).toEqual([]);
-	branch.push(custom("p2", RECORD, 42));
-	entries.push(custom("p2", RECORD, 42));
+	options.branch = [...branch, custom("p2", RECORD, 42)];
+	options.entries = [...entries, custom("p2", RECORD, 42)];
 	expect(fixed.readPath(RECORD)).toEqual(path);
 	expect(fixed.readFile(RECORD)).toEqual(file);
 	expect(live.readPath(RECORD)).toEqual([...path, { entryId: "p2", data: 42 }]);
