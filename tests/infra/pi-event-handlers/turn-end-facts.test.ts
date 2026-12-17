@@ -253,7 +253,7 @@ test.each([
 		expect(test_.payloadCache).toEqual(payloadBefore);
 		expect(branch).not.toHaveBeenCalled();
 		expect(test_.notified).toEqual([]);
-		expect(readPiTotal(test_.ctx).costDollars).toBe(0.75);
+		expect(readPiTotal(test_.ctx.sessionManager.getEntries()).costDollars).toBe(0.75);
 	},
 );
 

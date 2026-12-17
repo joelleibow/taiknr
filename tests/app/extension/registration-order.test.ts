@@ -957,7 +957,7 @@ test("an unlisted switch reuses recall and counts the classifier cost once", asy
 	expect(JSON.stringify(originalMessages)).toContain("<recalled_context>");
 	expect(calls).toBe(1);
 	expect(field("spendDollars")).toBe(0.25);
-	const piTotal = readPiTotal(context(first)).costDollars;
+	const piTotal = readPiTotal(context(first).sessionManager.getEntries()).costDollars;
 	expect(piTotal).toBe(1);
 	expect(field("trueTotalDollars")).toBe(1.25);
 	expect(Number(field("trueTotalDollars")) - piTotal).toBe(0.25);

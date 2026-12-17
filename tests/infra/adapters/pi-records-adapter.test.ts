@@ -6,7 +6,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { expect, test } from "vitest";
 import { TAIKNR_PREVIOUS_REQUEST_TYPE } from "../../../src/domain/conversation-record.js";
-import { createPiRecordsAdapter } from "../../../src/infra/adapters/pi-records-adapter.js";
+import { createPiRecordReader, createPiRecordsAdapter } from "../../../src/infra/adapters/pi-records-adapter.js";
 
 const RECORD = "taiknr-round-record";
 const OTHER = "another-extension";
@@ -59,6 +59,39 @@ function recordingHost(options: {
 	} as unknown as ExtensionAPI;
 	return { store: createPiRecordsAdapter(pi, ctx), calls, appended };
 }
+
+test("captured readers retain branch and file data when the live host advances", () => {
+	const branch = [message, custom("p1", RECORD, "invalid"), custom("other", OTHER, 3), custom("p3", RECORD, 7)];
+	const entries = [...branch, custom("f1", RECORD, { offPath: true })];
+	const fixedBranch = [...branch];
+	const fixedEntries = [...entries];
+	const fixed = createPiRecordReader(
+		() => fixedBranch,
+		() => fixedEntries,
+	);
+	const { store: live } = recordingHost({ branch, entries });
+	const path = [
+		{ entryId: "p1", data: "invalid" },
+		{ entryId: "p3", data: 7 },
+	];
+	const file = ["invalid", 7, { offPath: true }];
+	expect(fixed.readPath(RECORD)).toEqual(live.readPath(RECORD));
+	expect(fixed.readFile(RECORD)).toEqual(live.readFile(RECORD));
+	expect(fixed.readFile(RECORD)).toEqual(file);
+	expect(fixed.readPath("missing")).toEqual([]);
+	expect(
+		createPiRecordReader(
+			() => [],
+			() => [],
+		).readFile(RECORD),
+	).toEqual([]);
+	branch.push(custom("p2", RECORD, 42));
+	entries.push(custom("p2", RECORD, 42));
+	expect(fixed.readPath(RECORD)).toEqual(path);
+	expect(fixed.readFile(RECORD)).toEqual(file);
+	expect(live.readPath(RECORD)).toEqual([...path, { entryId: "p2", data: 42 }]);
+	expect(live.readFile(RECORD)).toEqual([...file, 42]);
+});
 
 test("readFile returns the file's entries of the type, in file order and unvalidated", () => {
 	const { store } = recordingHost({

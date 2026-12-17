@@ -1,4 +1,4 @@
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { FigureReadings } from "../../use-cases/ports.js";
 import { readEligibleArchivedIds, readStubbedInCountIds, readToolResultIds } from "./pi-archive-adapter.js";
 import { readContextAnchor, readContextUsage } from "./pi-context-usage-adapter.js";
@@ -12,13 +12,20 @@ import { readPiTotal } from "./pi-session-totals-adapter.js";
  * and its anchor are each read once, and the same anchor decides both the count and the stub set.
  */
 export function readFigureReadings(ctx: ExtensionContext): FigureReadings {
-	const branch = ctx.sessionManager.getBranch();
+	return readFigureReadingsFromEntries(ctx, ctx.sessionManager.getBranch(), ctx.sessionManager.getEntries());
+}
+
+export function readFigureReadingsFromEntries(
+	ctx: ExtensionContext,
+	branch: SessionEntry[],
+	entries: SessionEntry[],
+): FigureReadings {
 	const anchor = readContextAnchor(branch);
 	return {
 		eligibleIds: readEligibleArchivedIds(branch),
 		pathToolResultIds: readToolResultIds(branch),
 		context: readContextUsage(ctx, branch, anchor),
 		stubbedInCount: readStubbedInCountIds(branch, anchor.position),
-		piTotal: readPiTotal(ctx),
+		piTotal: readPiTotal(entries),
 	};
 }
