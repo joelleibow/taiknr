@@ -6,7 +6,7 @@ The reference: what runs today, how stubbing and recall behave, what goes to whi
 
 - Both config files are read and checked at every session start, and resolve to one config for the session.
 - `enabled` turns taiknr off for a whole session, or for one project.
-- `disabledModels` turns taiknr off while the selected model's exact `provider/id` is listed. [Leaving one model out](configuration.md#leaving-one-model-out) has the matching and switching rules.
+- `disabledModels` stops stubbing, recall and other operational work while the selected model's exact `provider/id` is listed. [Leaving one model out](configuration.md#leaving-one-model-out) has the matching and switching rules.
 - A broken config file is reported, and taiknr then does nothing for that session.
 - Once an admitted run settles while taiknr is active, each of its tool results at `minCharsToArchive` characters or more becomes a one-line stub.
 - Every stubbed output is recorded in the session file, so a resumed session, a `/tree` jump and a `/compact` all keep what was archived before them.
@@ -14,7 +14,7 @@ The reference: what runs today, how stubbing and recall behave, what goes to whi
 - The question goes out in as many calls as it takes. Candidates are packed into requests of at most 30 KB, up to eight calls run at once, and one `classifierTimeoutMs` deadline covers them all.
 - While taiknr is active and the summary is opted in, a small model writes a summary of the conversation after each admitted, unrevoked run settles, and the next message's scoring carries it when its key still matches.
 - Recall skips an output another extension has edited, or one the active branch no longer carries. It writes nothing to the session file.
-- While taiknr is active, nineteen figures stay current and go to a footer through pi-jefferson. `jeffersonInstruments` stops the sending and touches nothing else. A listed model freezes the last reported figures after any required deciding-indicator clear. Every figure comes from pi's own numbers.
+- With valid, enabled config and publishing on, the first display initialization declares and fills nineteen variables at a listed-model session start or after a successful eligible-start restore. A listed start publishes a read-only opening from the current branch and whole file without admitting operational work. While taiknr is active, the figures stay current and go to a footer through pi-jefferson. Inactivity freezes the last reported figures after any required deciding-indicator clear, and a successful activation refreshes the same declaration. `jeffersonInstruments` stops the sending and touches nothing else. Every figure comes from pi's own numbers.
 - `/taiknr session` reports an active session's figures on demand: pi's total, taiknr's own spend, the true total and the taiknr-less total, the tokens held back, the context use, and the sizes measured against the sizes still estimated. An inactive session gets one status line instead.
 
 Not built yet: the status readout and the `/taiknr on` and `/taiknr off` commands. The [figures](#what-each-figure-means) cover part of what those were for. `$taiknr.recallRunning` says whether a classifier scoring is running. `$taiknr.spendDollars` is what the classifier, and the summarizer when it's on, have cost. [`/taiknr session`](#taiknr-session) has the whole report.
@@ -134,6 +134,8 @@ The estimate pi falls back to is low, and how low depends on the model. On Anthr
 
 Every figure comes from pi's own persisted numbers, and none is a tokenizer's guess. The totals are pi's own. Every size is pi's own estimator or a count a provider's numbers measured. The money is the cost pi persisted, plus a counterfactual priced with pi's own cost function (ADR 0014, ADR 0016).
 
+At a valid, enabled listed-model start with publishing on, taiknr composes this same set once. Current-path figures use the branch at that start, and cumulative figures use the whole file, so saved rounds, summaries and archive items still count. Zero means the ordinary calculation yielded zero, not that taiknr substituted a blank opening. The read-only derivation installs no operational archive or conversation state, restores no summary into live state, admits no work and appends no record. Its result is discarded after publication. The first successful activation independently restores the then-current branch and folds saved totals once, then refreshes the same declaration. [Leaving one model out](configuration.md#leaving-one-model-out) has the inactive freeze and publication-failure recovery.
+
 - `contextTokens`: the last valid context count the model reported after the latest compaction on this branch, or anywhere on the branch when none sits on it. After a compaction with no valid reply since, it resets to pi's post-compaction estimate at that compaction entry (kept messages and summary only, excluding the system prompt and tool definitions) and holds steady until a valid reply lands; before any compaction or valid reply, it is pi's own estimate of the context as it stands (0 when pi reports no context usage).
 - `contextPercent`: that count over the model's window as a percentage, or 0 when the window is unknown or unusable.
 - `tokensHeldBackTurn`: this turn's held back, which is room in the context now.
@@ -206,11 +208,11 @@ Three more cases do not give the net saving one direction:
 
 `$taiknr.recallRunning` reads `deciding` while a scoring runs, with `$taiknr.recallIds` beside it, and `idle` with 0 once it ends. The pair is pushed when a scoring starts and when it ends, so it flashes rather than ticks. It holds for as long as the scoring runs, up to `classifierTimeoutMs`, and no elapsed time is published. A summary never moves it.
 
-With publishing on, switching to a listed model while scoring runs cancels the scoring and sends one final pair: `recallRunning=false`, then `recallIds=0`. Every other figure keeps its last reported value, and the cancelled scoring sends nothing when it settles later, even if a successor is already deciding. A switch with no scoring running sends nothing. Reactivation pushes fresh figures through the existing declaration with the indicator idle.
+A listed-model start publishes `recallRunning=false` and `recallIds=0` with its opening figures. With publishing on, switching to a listed model while scoring runs cancels the scoring and sends one final pair in that same order. Every other figure keeps its last reported value, and the cancelled scoring sends nothing when it settles later, even if a successor is already deciding. A switch with no scoring running sends nothing. Reactivation pushes fresh figures through the existing declaration with the indicator idle.
 
 ## /taiknr session
 
-`/taiknr session` prints an active session's figures, worked out at that moment, and writes nothing. An inactive session gets one status line and no report. It is the only subcommand so far.
+`/taiknr session` prints an active session's figures, worked out at that moment, and writes nothing. An inactive session gets one status line and no report. A listed start can have opening figures on screen while remaining inactive, so visible variables do not change that response. It is the only subcommand so far.
 
 ```text
 taiknr session
