@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	type FauxProviderHandle,
@@ -29,10 +30,8 @@ let guard: ClassifierGuard;
 beforeEach(() => {
 	originalAgentDirectory = process.env.PI_CODING_AGENT_DIR;
 	originalCwd = process.cwd();
-	const scratch = join(originalCwd, ".pi/marbleization/tell-agents-about-taiknr");
-	mkdirSync(scratch, { recursive: true });
-	workDirectory = mkdtempSync(join(scratch, "awareness-work-"));
-	agentDirectory = mkdtempSync(join(scratch, "awareness-agent-"));
+	workDirectory = mkdtempSync(join(tmpdir(), "taiknr-agent-awareness-session-"));
+	agentDirectory = mkdtempSync(join(tmpdir(), "taiknr-agent-awareness-session-agent-"));
 	process.env.PI_CODING_AGENT_DIR = agentDirectory;
 	guard = installClassifierGuard();
 	writeClassifierAgentConfig(agentDirectory);
