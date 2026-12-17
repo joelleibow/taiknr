@@ -14,7 +14,11 @@ import type { ArchivedToolOutput } from "../../../src/domain/archived-output.js"
 import type { PathEntry } from "../../../src/domain/path-entry.js";
 import { TAIKNR_ARCHIVE_BATCH_TYPE, TAIKNR_SIDE_STORE_TYPE } from "../../../src/infra/adapters/pi-archive-adapter.js";
 import { extractLatestUserPrompt } from "../../../src/infra/adapters/pi-context-adapter.js";
-import { createSessionReader, readPiTotal } from "../../../src/infra/adapters/pi-session-totals-adapter.js";
+import {
+	createPiBranchReader,
+	createSessionReader,
+	readPiTotal,
+} from "../../../src/infra/adapters/pi-session-totals-adapter.js";
 import { installClassifierGuard, writeClassifierAgentConfig } from "../../support/classifier-guard.js";
 import { createContextStub } from "../../support/fake-pi.js";
 import { sessionHarness } from "../../support/session-harness.js";
@@ -148,28 +152,46 @@ function pathOf(branch: SessionEntry[]): PathEntry[] {
 // --- the file's totals -------------------------------------------------------------------------
 
 test("an empty file totals zero and nothing", () => {
-	expect(readPiTotal(contextOf([]))).toEqual({ tokens: 0, costDollars: 0 });
+	expect(readPiTotal([])).toEqual({ tokens: 0, costDollars: 0 });
 });
 
 test("a file holding only one kind counts that kind", () => {
-	const totals = readPiTotal(contextOf([], [usageEntry("u1", "cache_warm", piUsage(40, 0.4))]));
+	const totals = readPiTotal([usageEntry("u1", "cache_warm", piUsage(40, 0.4))]);
 	expect(totals).toEqual({ tokens: 40, costDollars: 0.4 });
 });
 
 test("an aborted or errored assistant message is counted", () => {
 	const file = [assistantEntry("a1", piUsage(10, 0.1), "aborted"), assistantEntry("a2", piUsage(20, 0.2), "error")];
-	expect(readPiTotal(contextOf([], file))).toEqual({ tokens: 30, costDollars: 0.30000000000000004 });
+	expect(readPiTotal(file)).toEqual({ tokens: 30, costDollars: 0.30000000000000004 });
 });
 
 test("a usage entry such as cache_warm is counted", () => {
 	const file = [assistantEntry("a1", piUsage(10, 0.1)), usageEntry("u1", "cache_warm", piUsage(40, 0.4))];
-	expect(readPiTotal(contextOf([], file))).toEqual({ tokens: 50, costDollars: 0.5 });
+	expect(readPiTotal(file)).toEqual({ tokens: 50, costDollars: 0.5 });
 });
 
 test("the sum is the file's, so an off-branch assistant entry counts", () => {
 	const branch = [assistantEntry("a1", piUsage(10, 0.1))];
 	const file = [...branch, assistantEntry("a2", piUsage(20, 0.2))];
-	expect(readPiTotal(contextOf(branch, file))).toEqual({ tokens: 30, costDollars: 0.30000000000000004 });
+	expect(readPiTotal(file)).toEqual({ tokens: 30, costDollars: 0.30000000000000004 });
+});
+
+test("a captured branch reader stays fixed as the live branch advances", () => {
+	const batch = [{ id: "t1", stub: "s", rawText: "x", toolName: "big_out", argsSummary: "", isError: false }];
+	const branch = [userEntry("u1", "hello"), customEntry("c1", TAIKNR_SIDE_STORE_TYPE, batch)];
+	const captured = [...branch];
+	const fixed = createPiBranchReader(() => captured);
+	const context = contextOf(branch);
+	context.sessionManager.getBranch = () => [...branch];
+	const live = createSessionReader(context);
+	expect(fixed.path()).toEqual(live.path());
+	expect(fixed.sideStoreBatches()).toEqual(live.sideStoreBatches());
+	expect(fixed.sideStoreBatches()).toEqual([batch]);
+	branch.push(userEntry("u2", "later"), customEntry("c2", TAIKNR_SIDE_STORE_TYPE, batch));
+	expect(fixed.path().map((entry) => entry.id)).toEqual(["u1", "c1"]);
+	expect(fixed.sideStoreBatches()).toEqual([batch]);
+	expect(live.path().map((entry) => entry.id)).toEqual(["u1", "c1", "u2", "c2"]);
+	expect(live.sideStoreBatches()).toEqual([batch, batch]);
 });
 
 // --- the path's plain entries ------------------------------------------------------------------
@@ -411,7 +433,7 @@ test("the sum equals pi's own session totals over a real session", async () => {
 	manager.appendUsage("cache_warm", "anthropic", "claude-opus-5-5", piUsage(160, 1.6));
 
 	const stats = (session as AgentSession).getSessionStats();
-	const totals = readPiTotal({ sessionManager: manager } as unknown as ExtensionContext);
+	const totals = readPiTotal(manager.getEntries());
 	expect(totals.tokens).toBe(stats.tokens.total);
 	expect(totals.costDollars).toBe(stats.cost);
 });

@@ -22,6 +22,8 @@ pi install ~/Projects/taiknr
 
 Every setting, and what each one changes, is in [Advanced configuration](docs/configuration.md).
 
+With valid, enabled config and publishing on, starting a session on a model in `disabledModels` pauses stubbing and recall without emptying your Jefferson rows: they get one opening snapshot and refresh after you switch to an eligible model. [Leaving one model out](docs/configuration.md#leaving-one-model-out) has the rules, and your footer configuration stays as it is.
+
 ## What it is, and why
 
 <picture>

@@ -80,16 +80,23 @@ function usageOf(entry: SessionEntry) {
  * file's entries. Tokens are the four counts' sum and the cost is what each usage reported.
  */
 // shortcut: getSessionStats is not exported to extensions, so its five record kinds are mirrored here.
-export function readPiTotal(ctx: ExtensionContext): PiTotal {
+export function readPiTotal(entries: readonly SessionEntry[]): PiTotal {
 	let tokens = 0;
 	let costDollars = 0;
-	for (const entry of ctx.sessionManager.getEntries()) {
+	for (const entry of entries) {
 		const usage = usageOf(entry);
 		if (usage === undefined) continue;
 		tokens += usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
 		costDollars += usage.cost.total;
 	}
 	return { tokens, costDollars };
+}
+
+export function createPiBranchReader(branch: () => SessionEntry[]): Pick<SessionReader, "path" | "sideStoreBatches"> {
+	return {
+		path: () => toPathEntries(branch()),
+		sideStoreBatches: () => readArchiveBatchesFromBranch(branch()),
+	};
 }
 
 /**
@@ -100,12 +107,11 @@ export function readPiTotal(ctx: ExtensionContext): PiTotal {
 export function createSessionReader(ctx: ExtensionContext): SessionReader {
 	const branch = () => ctx.sessionManager.getBranch();
 	return {
-		path: () => toPathEntries(branch()),
+		...createPiBranchReader(branch),
 		newestAssistantEntryId: () => newestAssistantEntryId(branch()),
 		latestPromptKey: () => {
 			const messages = branch().flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
 			return extractLatestUserPrompt(messages)?.promptKey;
 		},
-		sideStoreBatches: () => readArchiveBatchesFromBranch(branch()),
 	};
 }

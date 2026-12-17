@@ -185,7 +185,7 @@ function isWellFormedItem(value: unknown): boolean {
 /**
  * Extract archived batches from Pi's active branch entries, in branch order. A legacy item carries its
  * own text; a new-type item's text is rebuilt from the branch's tool result for its id, and an item
- * this branch cannot resolve is dropped alone, before the store's nearest-leaf fold (S6).
+ * this branch cannot resolve is dropped alone, before archive resolution's nearest-leaf fold.
  */
 export function readArchiveBatchesFromBranch(entries: SessionEntry[]): ArchivedToolOutput[][] {
 	// One pass over the branch, so no item costs a host read of its own (T6).

@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { ArchivedItem, ArchivedToolOutput } from "../../src/domain/archived-output.js";
-import { hydrateArchiveStore } from "../../src/use-cases/hydrate-archive-store.js";
+import { hydrateArchiveStore, resolveArchivedItems } from "../../src/use-cases/hydrate-archive-store.js";
 import type { ArchiveStore } from "../../src/use-cases/ports.js";
 
 /** A size estimator that counts characters, so a case can state a size as its text's length. */
@@ -52,6 +52,39 @@ function recordingStore() {
 	};
 	return { store, calls, received, items };
 }
+
+test("replacement receives one item per id in first-occurrence order with the newest value", () => {
+	const { store, calls, received } = recordingStore();
+	const newer = { ...item("a"), stub: "newer" };
+
+	hydrateArchiveStore([[item("a"), item("b")], [newer]], store, estimator);
+
+	expect(calls).toEqual(["replaceAll"]);
+	expect(received).toEqual([[newer, item("b")]]);
+});
+
+test("resolved legacy and complete duplicates use latest metadata in first occurrence order", () => {
+	const legacy: ArchivedToolOutput = {
+		id: "legacy",
+		toolName: "bash",
+		argsSummary: "",
+		isError: false,
+		stub: "old",
+		rawText: "old text",
+	};
+	const latestLegacy = { ...legacy, stub: "new", rawText: "new text" };
+	const latestComplete = { ...item("complete"), stub: "complete new", outputSize: 42, measured: true };
+
+	expect(
+		resolveArchivedItems(
+			[
+				[legacy, item("complete")],
+				[latestComplete, latestLegacy],
+			],
+			estimator,
+		),
+	).toEqual([{ ...latestLegacy, stubSize: 3, outputSize: 8, measured: false }, latestComplete]);
+});
 
 test("every batch's items reach one whole replacement in branch order", () => {
 	const { store, calls, received } = recordingStore();

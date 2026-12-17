@@ -7,6 +7,24 @@ function dataOf(entry: SessionEntry, customType: string): { data: unknown } | un
 	return { data: entry.data };
 }
 
+export function createPiRecordReader(
+	branch: () => SessionEntry[],
+	entries: () => SessionEntry[],
+): Pick<RecordStore, "readPath" | "readFile"> {
+	return {
+		readFile: (customType) =>
+			entries().flatMap((entry) => {
+				const found = dataOf(entry, customType);
+				return found === undefined ? [] : [found.data];
+			}),
+		readPath: (customType) =>
+			branch().flatMap((entry) => {
+				const found = dataOf(entry, customType);
+				return found === undefined ? [] : [{ entryId: entry.id, data: found.data }];
+			}),
+	};
+}
+
 /**
  * The record-store port over pi's own custom entries: one append, the file's entries of a type and
  * the path's entries of a type with each entry's id. It reads the leaf id before the append, so a
@@ -23,17 +41,9 @@ export function createPiRecordsAdapter(pi: ExtensionAPI, ctx: ExtensionContext):
 				throw new Error(`${customType} write failed at leaf ${leafId}`, { cause });
 			}
 		},
-		readFile(customType: string): unknown[] {
-			return ctx.sessionManager.getEntries().flatMap((entry) => {
-				const found = dataOf(entry, customType);
-				return found === undefined ? [] : [found.data];
-			});
-		},
-		readPath(customType: string): { entryId: string; data: unknown }[] {
-			return ctx.sessionManager.getBranch().flatMap((entry) => {
-				const found = dataOf(entry, customType);
-				return found === undefined ? [] : [{ entryId: entry.id, data: found.data }];
-			});
-		},
+		...createPiRecordReader(
+			() => ctx.sessionManager.getBranch(),
+			() => ctx.sessionManager.getEntries(),
+		),
 	};
 }

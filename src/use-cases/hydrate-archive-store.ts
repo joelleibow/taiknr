@@ -19,15 +19,23 @@ function sizedFromText(output: ArchivedToolOutput, estimator: SizeEstimator): Ar
 	};
 }
 
-/**
- * Replace the in-memory ArchiveStore contents from the branch's side-store batches. A complete item
- * is carried as it stands; an old or incomplete one is sized in memory, measured false and with no
- * committed turn, and nothing is written back.
- */
+/** Resolve the newest item per id in first-occurrence order, sizing incomplete metadata in memory. */
+export function resolveArchivedItems(
+	batches: readonly (readonly ArchivedToolOutput[])[],
+	estimator: SizeEstimator,
+): ArchivedItem[] {
+	const items = new Map<string, ArchivedItem>();
+	for (const output of batches.flat()) {
+		items.set(output.id, asArchivedItem(output) ?? sizedFromText(output, estimator));
+	}
+	return [...items.values()];
+}
+
+/** Replace the in-memory archive from the branch's resolved side-store batches. */
 export function hydrateArchiveStore(
 	batches: readonly (readonly ArchivedToolOutput[])[],
 	store: ArchiveStore,
 	estimator: SizeEstimator,
 ): void {
-	store.replaceAll(batches.flat().map((output) => asArchivedItem(output) ?? sizedFromText(output, estimator)));
+	store.replaceAll(resolveArchivedItems(batches, estimator));
 }

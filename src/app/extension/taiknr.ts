@@ -27,7 +27,7 @@ import { registerToolCallHandler } from "../../infra/pi-event-handlers/tool-call
 import { registerTurnEndHandler } from "../../infra/pi-event-handlers/turn-end.js";
 import { registerTurnEndFactsHandler } from "../../infra/pi-event-handlers/turn-end-facts.js";
 import { type PayloadCacheState, resetPayloadCache } from "../../use-cases/payload-cache.js";
-import type { ConversationStateHolder } from "../../use-cases/ports.js";
+import type { ConversationStateHolder, FigureSet } from "../../use-cases/ports.js";
 import { indicatorPush } from "../../use-cases/publish-figures.js";
 import type { RecallCache } from "../../use-cases/recall-relevant-context.js";
 import { createConversationStateHolder } from "./conversation-state-holder.js";
@@ -81,7 +81,7 @@ export default function taiknr(pi: ExtensionAPI): void {
 		indicatorPush(displays),
 	);
 	const initializeJefferson = createJeffersonActivation({ config: session, displays, conversation, store });
-	const initialize = (ctx: ExtensionContext) => initializeJefferson(pi, ctx);
+	const initialize = (ctx: ExtensionContext, opening?: () => FigureSet) => initializeJefferson(pi, ctx, opening);
 	const revoke = () => {
 		argsByCallId.clear();
 		resetPayloadCache(payloadCache);
