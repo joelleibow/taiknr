@@ -16,7 +16,7 @@ import type { PreviousRequest } from "../../src/domain/request-facts.js";
 import type { Usage } from "../../src/domain/usage.js";
 import { InMemoryArchiveStore } from "../../src/infra/adapters/pi-archive-adapter.js";
 import type { ConversationSummaryState, RecordStore, SessionReader, SizeEstimator } from "../../src/use-cases/ports.js";
-import { restoreConversation } from "../../src/use-cases/restore-conversation.js";
+import { deriveStart, restoreConversation } from "../../src/use-cases/restore-conversation.js";
 import { settleRoundRecord } from "../../src/use-cases/settle-round-record.js";
 
 const ESTIMATOR: SizeEstimator = { estimate: (text) => text.length };
@@ -161,6 +161,106 @@ function holderOf(state: ConversationState) {
 	conversation.update(() => state);
 	return conversation;
 }
+
+test("read-only start matches first activation without folding saved totals twice", () => {
+	const path = [user("u1"), toolResult("a1"), assistant("r2", usageOf({ input: 100 }))];
+	const onPath = recordOf({ heldBack: 100 }, { turnOrdinal: 3, recalledTurns: { a1: 2 } });
+	const offPath = recordOf({ heldBack: 200 }, { turnOrdinal: 9, recalledTurns: {} });
+	const records = recordsOf({
+		fileRecords: [onPath, offPath],
+		pathRecords: [{ entryId: "r2", data: onPath }],
+		pathPredecessors: [predecessorOf({ heldBack: -20 })],
+		fileSummaries: [{ assistantEntryId: "r2", text: "saved", spendDollars: 0.25 }],
+	});
+	const sessionReader = readerOf({
+		path,
+		batches: [[archived("a1")], [{ ...archived("a1"), rawText: "new" }]],
+		newestAssistantEntryId: "r2",
+		latestPromptKey: "prompt",
+	});
+	const deps = { records, sessionReader, estimator: ESTIMATOR };
+	const seeded = { ...emptyState(), fileTotals: { ...emptyState().fileTotals, heldBack: 999 } };
+	const conversation = holderOf(seeded);
+	const store = new InMemoryArchiveStore();
+	const { summary } = summaryOf({ key: "prior", text: "prior" });
+
+	const opening = deriveStart(deps);
+	expect(conversation.current()).toEqual(seeded);
+	expect(store.getAll()).toEqual([]);
+	expect(summary.current()).toEqual({ key: "prior", text: "prior" });
+	expect(opening.state.fileTotals.heldBack).toBe(300);
+	expect(opening.state.fileTotals.spendDollars).toBe(0.25);
+	expect(opening.items.map((item) => item.rawText)).toEqual(["new"]);
+	expect(opening.state.previousRequest).toEqual({
+		entryId: "r2",
+		provider: "anthropic",
+		model: "claude-opus-5-5",
+		timestampMs: 1000,
+		usage: usageOf({ input: 100 }),
+		valid: true,
+		heldBack: -20,
+		blockState: "cached",
+		recalledIds: ["a1"],
+		sigma: undefined,
+		origin: "rebuilt",
+	});
+	expect(opening.state.sigma.size).toBe(0);
+	expect(opening.state.openingKey).toBeUndefined();
+	expect(opening.state.pendingItems).toEqual([]);
+	expect(opening.state.round).toEqual(emptyState().round);
+
+	restoreConversation({ kind: "start", summary }, { ...deps, conversation, store });
+	expect(conversation.current().fileTotals.heldBack).toBe(300);
+	expect(conversation.current().fileTotals).toEqual(opening.state.fileTotals);
+	expect(store.getAll()).toEqual(opening.items);
+	expect(summary.current()).toEqual({ key: "r2", text: "saved" });
+});
+
+test("opening and operational start share compaction pruning and marked survivors", () => {
+	const path = [
+		user("u1"),
+		toolResult("a1"),
+		user("u2"),
+		toolResult("a2"),
+		compaction("c1", "u2"),
+		user("u3"),
+		compaction("c2", "u3"),
+	];
+	const record = recordOf({ heldBack: 100 }, { turnOrdinal: 7, recalledTurns: { a1: 1, a2: 2 } });
+	const deps = {
+		records: recordsOf({ pathRecords: [{ entryId: "u3", data: record }], fileRecords: [record] }),
+		sessionReader: readerOf({ path, batches: [[archived("a1"), archived("a2")]] }),
+		estimator: ESTIMATOR,
+	};
+	const opening = deriveStart(deps);
+	const conversation = holderOf(emptyState());
+	const store = new InMemoryArchiveStore();
+	const { summary } = summaryOf();
+	restoreConversation({ kind: "start", summary }, { ...deps, conversation, store });
+	expect(opening.items.map((item) => item.id)).toEqual(["a2"]);
+	expect(opening.state.marks.get("a2")).toEqual({ turn: 7, recalledTurns: 2 });
+	expect(opening.state.marks.has("a1")).toBe(false);
+	expect(opening.state.recalledTurns).toEqual({ a2: 2 });
+	expect(store.getAll()).toEqual(opening.items);
+	expect(conversation.current().marks).toEqual(opening.state.marks);
+	expect(conversation.current().fileTotals).toEqual(opening.state.fileTotals);
+});
+
+test("read-only start on empty history yields empty state and no items", () => {
+	const opening = deriveStart({ records: recordsOf({}), sessionReader: readerOf({ path: [] }), estimator: ESTIMATOR });
+	expect(opening).toEqual({ state: emptyState(), items: [] });
+});
+
+test("read-only start ignores unmatched older predecessor records", () => {
+	const opening = deriveStart({
+		records: recordsOf({ pathPredecessors: [predecessorOf({ assistantEntryId: "r1" })] }),
+		sessionReader: readerOf({
+			path: [assistant("r1", usageOf({ input: 100 })), assistant("r2", usageOf({ input: 200 }))],
+		}),
+		estimator: ESTIMATOR,
+	});
+	expect(opening.state.previousRequest).toBeUndefined();
+});
 
 test("a start restores the path's latest record, the file's totals and the branch's items", () => {
 	const path = [user("u1"), assistant("r1"), toolResult("a1"), assistant("r2")];
