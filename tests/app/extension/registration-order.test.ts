@@ -5,6 +5,7 @@ import { type ContextWithSystemEvent, type SessionEntry, SessionManager } from "
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import taiknr from "../../../src/app/extension/taiknr.js";
 import { CONFIG_FILE_NAME } from "../../../src/config/taiknr-config.js";
+import { AGENT_AWARENESS } from "../../../src/domain/agent-awareness.js";
 import { TAIKNR_ROUND_RECORD_TYPE, TAIKNR_SUMMARY_ENTRY_TYPE } from "../../../src/domain/conversation-record.js";
 import { emptyState } from "../../../src/domain/conversation-state.js";
 import { TAIKNR_ARCHIVE_BATCH_TYPE, TAIKNR_SIDE_STORE_TYPE } from "../../../src/infra/adapters/pi-archive-adapter.js";
@@ -161,6 +162,30 @@ function drive() {
 
 	return { fake, summarizer, signals, requests, classify, dispatch, branch, assistantId, order, ctx };
 }
+
+test("awareness registration follows turn opening", () => {
+	const { fake } = drive();
+	const opening = fake.registered.findIndex(({ event }) => event === "turn_start");
+	expect(fake.registered.slice(opening, opening + 3).map(({ event }) => event)).toEqual([
+		"turn_start",
+		"before_agent_start",
+		"session_tree",
+	]);
+});
+
+test("awareness dispatch respects admission", async () => {
+	const { dispatch } = drive();
+	const unresolved = { systemPromptOptions: { sections: { peer: "peer" } } };
+	await dispatch("before_agent_start", unresolved);
+	expect(unresolved.systemPromptOptions.sections).toEqual({ peer: "peer" });
+	await dispatch("session_start", { type: "session_start", reason: "startup" });
+	const active = { systemPromptOptions: { sections: { peer: "peer" } } };
+	await dispatch("before_agent_start", active);
+	expect(active.systemPromptOptions.sections).toEqual({ peer: "peer", taiknr: AGENT_AWARENESS });
+	await expect(dispatch("before_agent_start", {})).rejects.toEqual(
+		new Error("taiknr requires Pi before_agent_start.systemPromptOptions.sections"),
+	);
+});
 
 test("a fresh session clears the previous session's recall cache", async () => {
 	const { classify, dispatch } = drive();
