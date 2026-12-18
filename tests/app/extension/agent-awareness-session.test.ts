@@ -65,6 +65,11 @@ function requestSection(context: TranscriptContext) {
 
 const stop = () => fauxAssistantMessage([fauxText("done")], { stopReason: "stop" });
 
+const record = (requests: TranscriptContext[]) => (context: TranscriptContext) => {
+	requests.push(context);
+	return stop();
+};
+
 function model(faux: FauxProviderHandle, id: "active" | "listed") {
 	const value = faux.getModel(id);
 	if (value === undefined) throw new Error(`missing faux model ${id}`);
@@ -80,12 +85,7 @@ function rounds(session: AgentSession) {
 test("an active empty archive contributes one host-wrapped section to the branch and request", async () => {
 	const { errors, faux, session } = await sessionHarness({ workDirectory, agentDirectory });
 	const requests: TranscriptContext[] = [];
-	faux.setResponses([
-		(context) => {
-			requests.push(context);
-			return stop();
-		},
-	]);
+	faux.setResponses([record(requests)]);
 	await session.prompt("first request");
 	expect(AGENT_AWARENESS.trim()).not.toBe("");
 	expect(AGENT_AWARENESS.startsWith("<taiknr>")).toBe(false);
@@ -107,12 +107,7 @@ test("listed preparations remove once and active preparation adds the section ag
 	const states: (string | null | undefined)[] = [];
 	for (const id of ["active", "listed", "listed", "active"] as const) {
 		await session.setModel(model(faux, id));
-		faux.setResponses([
-			(context) => {
-				requests.push(context);
-				return stop();
-			},
-		]);
+		faux.setResponses([record(requests)]);
 		await session.prompt(`run ${states.length}`);
 		states.push(branchSection(session));
 	}
@@ -151,12 +146,7 @@ test("pending preparation omits a prior section while the first turn activates",
 	const states: (string | null | undefined)[] = [];
 	for (let i = 0; i < 3; i++) {
 		const before = rounds(session);
-		faux.setResponses([
-			(context) => {
-				requests.push(context);
-				return stop();
-			},
-		]);
+		faux.setResponses([record(requests)]);
 		await session.prompt(`run ${i}`);
 		states.push(branchSection(session));
 		if (i === 1) expect(rounds(session)).toBeGreaterThan(before);
@@ -179,12 +169,7 @@ test("a reopened session replays its section before the next preparation", async
 	expect(getCurrentSystemMessage(reopened.buildSessionProjection().messages)?.sections?.taiknr).toBe(section);
 	const second = await sessionHarness({ workDirectory, agentDirectory }, { sessionManager: reopened });
 	const requests: TranscriptContext[] = [];
-	second.faux.setResponses([
-		(context) => {
-			requests.push(context);
-			return stop();
-		},
-	]);
+	second.faux.setResponses([record(requests)]);
 	await second.session.prompt("second");
 	expect(patches(second.session)).toEqual([section]);
 	expect(requests.map(requestSection)).toEqual([section]);
@@ -206,12 +191,7 @@ test("different active preparations preserve peer text without another unchanged
 	);
 	const requests: TranscriptContext[] = [];
 	for (const message of ["first question", "another question"]) {
-		faux.setResponses([
-			(context) => {
-				requests.push(context);
-				return stop();
-			},
-		]);
+		faux.setResponses([record(requests)]);
 		await session.prompt(message);
 	}
 	expect(requests.map(requestSection)).toEqual([section, section]);
@@ -259,10 +239,7 @@ for (const initial of ["active", "listed"] as const) {
 				requests.push(context);
 				return fauxAssistantMessage([fauxToolCall("big_out", {}, { id: "switch" })], { stopReason: "toolUse" });
 			},
-			(context) => {
-				requests.push(context);
-				return stop();
-			},
+			record(requests),
 		]);
 		await session.prompt("first");
 		expect(selected).toEqual([target]);
@@ -276,12 +253,7 @@ for (const initial of ["active", "listed"] as const) {
 		if (initial === "listed") {
 			expect(rounds(session)).toBeGreaterThan(before);
 			expect(branchSection(session)).toBeUndefined();
-			faux.setResponses([
-				(context) => {
-					requests.push(context);
-					return stop();
-				},
-			]);
+			faux.setResponses([record(requests)]);
 			await session.prompt("next eligible");
 			expect(requestSection(requests[2])).toBe(section);
 		}
@@ -297,10 +269,7 @@ test("a tool continuation retains the prepared section", async () => {
 			requests.push(context);
 			return fauxAssistantMessage([fauxToolCall("big_out", {}, { id: "continuation" })], { stopReason: "toolUse" });
 		},
-		(context) => {
-			requests.push(context);
-			return stop();
-		},
+		record(requests),
 	]);
 	await session.prompt("run the tool");
 	expect(requests.map(requestSection)).toEqual([section, section]);
@@ -328,12 +297,7 @@ test("compaction checkpoints the section without a subsequent patch", async () =
 	if (checkpoint?.type !== "compaction") throw new Error("missing compaction checkpoint");
 	expect(checkpoint.systemMessage?.sections?.taiknr).toBe(section);
 	const requests: TranscriptContext[] = [];
-	faux.setResponses([
-		(context) => {
-			requests.push(context);
-			return stop();
-		},
-	]);
+	faux.setResponses([record(requests)]);
 	await session.prompt("after compaction");
 	const after = session.sessionManager.getBranch().slice(index + 1);
 	expect(
@@ -362,12 +326,7 @@ test("tree navigation to an earlier listed branch adds the section on the next a
 	await session.navigateTree(target.id, { summarize: false });
 	expect(branchSection(session)).toBeUndefined();
 	const requests: TranscriptContext[] = [];
-	faux.setResponses([
-		(context) => {
-			requests.push(context);
-			return stop();
-		},
-	]);
+	faux.setResponses([record(requests)]);
 	await session.prompt("after navigation");
 	expect(patches(session)).toEqual([section]);
 	expect(requests.map(requestSection)).toEqual([section]);
@@ -380,12 +339,7 @@ test("reload compares against the unchanged section", async () => {
 	await session.prompt("before reload");
 	await session.reload();
 	const requests: TranscriptContext[] = [];
-	faux.setResponses([
-		(context) => {
-			requests.push(context);
-			return stop();
-		},
-	]);
+	faux.setResponses([record(requests)]);
 	await session.prompt("after reload");
 	expect(patches(session)).toEqual([section]);
 	expect(requests.map(requestSection)).toEqual([section]);
@@ -395,12 +349,7 @@ test("reload compares against the unchanged section", async () => {
 test("a custom message triggering a turn contributes the section", async () => {
 	const { errors, faux, session } = await sessionHarness({ workDirectory, agentDirectory });
 	const requests: TranscriptContext[] = [];
-	faux.setResponses([
-		(context) => {
-			requests.push(context);
-			return stop();
-		},
-	]);
+	faux.setResponses([record(requests)]);
 	await session.sendCustomMessage(
 		{ customType: "test-message", content: "custom content", display: false },
 		{ triggerTurn: true },
@@ -430,10 +379,7 @@ test("a retry keeps its single preparation's section", async () => {
 			requests.push(context);
 			return fauxAssistantMessage([fauxText("")], { stopReason: "error", errorMessage: "overloaded" });
 		},
-		(context) => {
-			requests.push(context);
-			return stop();
-		},
+		record(requests),
 	]);
 	await session.prompt("retry");
 	expect(preparations).toBe(1);
@@ -449,12 +395,7 @@ test("an independent forced prompt masks delivery but not the contributed branch
 		},
 	);
 	const requests: TranscriptContext[] = [];
-	faux.setResponses([
-		(context) => {
-			requests.push(context);
-			return stop();
-		},
-	]);
+	faux.setResponses([record(requests)]);
 	await session.prompt("masked");
 	expect(branchSection(session)).toBe(section);
 	expect(requests[0]?.messages[0]?.content).toBe("independent force");
@@ -477,12 +418,7 @@ test("a force derived after taiknr carries the section and suffix", async () => 
 		},
 	);
 	const requests: TranscriptContext[] = [];
-	faux.setResponses([
-		(context) => {
-			requests.push(context);
-			return stop();
-		},
-	]);
+	faux.setResponses([record(requests)]);
 	await session.prompt("derived");
 	expect(branchSection(session)).toBe(section);
 	const head = requests[0]?.messages[0]?.content;
@@ -506,12 +442,7 @@ test("a later same-key peer wins", async () => {
 		},
 	);
 	const requests: TranscriptContext[] = [];
-	faux.setResponses([
-		(context) => {
-			requests.push(context);
-			return stop();
-		},
-	]);
+	faux.setResponses([record(requests)]);
 	await session.prompt("peer wins");
 	expect(branchSection(session)).toBe("<taiknr>\npeer\n</taiknr>");
 	expect(requests.map(requestSection)).toEqual(["<taiknr>\npeer\n</taiknr>"]);
@@ -538,12 +469,7 @@ test("a later active preparation replaces an older same-key section", async () =
 	older = false;
 	await session.setModel(model(faux, "active"));
 	const requests: TranscriptContext[] = [];
-	faux.setResponses([
-		(context) => {
-			requests.push(context);
-			return stop();
-		},
-	]);
+	faux.setResponses([record(requests)]);
 	await session.prompt("replace");
 	expect(patches(session)).toEqual(["<taiknr>\nold\n</taiknr>", section]);
 	expect(branchSection(session)).toBe(section);
@@ -566,12 +492,7 @@ test("custom prompt, addendum, and peer survive alongside the section", async ()
 		},
 	);
 	const requests: TranscriptContext[] = [];
-	faux.setResponses([
-		(context) => {
-			requests.push(context);
-			return stop();
-		},
-	]);
+	faux.setResponses([record(requests)]);
 	await session.prompt("custom composition");
 	const composed = getCurrentSystemMessage(requests[0].messages);
 	expect(composed?.sections?.preamble).toBe("custom");
