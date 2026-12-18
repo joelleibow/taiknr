@@ -92,7 +92,7 @@ The fixed agent-awareness system-prompt section has no setting of its own. It fo
 
 ### Turning it off
 
-`"enabled": false` makes taiknr do nothing for that session: no staging, no settlement, no hydration, no recall, no classifier calls, no summary and no figures sent. At the next run preparation, Pi also omits the agent-awareness section and records one removal if the branch previously carried it; repeated inactive preparations record no second removal. Anything stubbed before you turned it off stays stubbed until it is back on. A valid off is silent, because a switch you set yourself needs no announcement.
+`"enabled": false` makes taiknr do nothing for that session: no staging, no settlement, no hydration, no recall, no classifier calls, no summary and no figures sent. At the next run preparation, taiknr also stops contributing the agent-awareness section, and Pi records one removal if the branch previously carried it and no other extension supplies a section under the same key; repeated inactive preparations record no second removal. Anything stubbed before you turned it off stays stubbed until it is back on. A valid off is silent, because a switch you set yourself needs no announcement.
 
 To flip it today, edit the file and run `/reload`. `/taiknr on` and `/taiknr off` arrive with the status command.
 
@@ -106,7 +106,7 @@ A rejected config or `enabled: false` takes precedence over a model listing. Oth
 
 Switching to a listed model takes effect immediately, even during a turn. Taiknr cancels recall scoring and a summary in flight without aborting Pi's response. If scoring was running with publishing on, the deciding indicator clears once; every other footer figure keeps its last reported value until taiknr becomes active again. Switching back to an unlisted model activates at once while Pi is idle, or at the next turn if a turn is under way. Activation restores the current branch before work resumes and before any display refresh. With publishing on, that refresh reuses a listed start's declaration rather than declaring again. Switching between two unlisted models preserves work, and switching between two listed models starts none.
 
-Agent awareness follows the same admission boundary. A preparation while listed omits the section, and Pi removes a previously effective section once. The next active preparation contributes it again. A mid-run switch does not change the decision already made for that run, so a pending preparation can omit the section even though operations activate at the first turn.
+Agent awareness follows the same admission boundary. A preparation while listed contributes no section, and Pi removes a previously effective one once, on the same terms as [turning taiknr off](#turning-it-off). The next active preparation contributes it again. A mid-run switch does not change the decision already made for that run, so a pending preparation can omit the section even though operations activate at the first turn.
 
 Use `/taiknr session`, not a frozen footer, to check current activation. An active session gets its figures. A listed selection gets one status line naming the current model and the effective list:
 
