@@ -28,7 +28,7 @@ With valid, enabled config and publishing on, starting a session on a model in `
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/request-shape-dark.svg">
-  <img alt="Two rows of blocks. Without taiknr, each request carries your messages and every tool output in full. With taiknr, each settled output is a thin one-line stub, so the front of the request stays byte-identical and can reuse a provider cache that is still alive, and the one output your new message needs comes back at the tail for that turn only." src="docs/images/request-shape-light.svg" width="720">
+  <img alt="Without taiknr, every request carries every tool output in full. With taiknr, settled outputs are one-line stubs and only the outputs your new message needs return at the tail for that turn. Recall leaves the other message text in the same host-prepared request unchanged for cache reuse; Pi's independent system-section composition can still change the prefix." src="docs/images/request-shape-light.svg" width="720">
 </picture>
 
 An agent's prompt is monotonic. Every file it read, every test run, every four-hundred-line grep goes in. Nothing comes out until pi compacts the conversation. The model read that output once. You pay for it on every request after.
@@ -39,7 +39,9 @@ taiknr does two things about that.
 
 **Needed outputs come back.** When you send a message, a small, cheap model reads the stubs and picks the outputs your message needs. Those go back in full, at the end of your message, for that turn only.
 
-Why the end, and why only one turn? The cache. Providers cache the front of a prompt, and reading it again costs a fraction while that cache is alive and the front hasn't changed. So taiknr never touches a settled stub, and recall only goes at the very end, after everything the cache holds. The front stays byte-identical, which preserves reuse but cannot keep an expired cache alive. For pricing, the response's own cache read and pi's warmer rescue can count the cache as alive. A prompt-shaping boundary can also count inside a survival window: the longest cache lifetime pi declares for the model, or five minutes when pi declares none, on a route that has reported cache activity. The exception is a request that read 0 with no stub committed since the previous response and only a recall edit at that prompt's tail; it counts as cold. Inside the window, stubs and recall edits behind a later message stay charged. [How taiknr works](docs/how-it-works.md#the-survival-window-behind-rewrite-pricing) has the whole rule.
+While active, taiknr also contributes a fixed system-prompt section that explains this evidence to the agent. [Agent awareness](docs/how-it-works.md#agent-awareness) covers when Pi adds or removes it, what another extension can override, and what it costs.
+
+Why the end, and why only one turn? The cache. Providers cache the front of a prompt, and reading it again costs a fraction while that cache is alive and the front hasn't changed. So taiknr never touches a settled stub, and recall only goes at the very end, after everything the cache holds. Recall leaves every other message's text and position unchanged in the same host-prepared request. That preserves reuse when independent prompt composition also leaves the front unchanged, but it cannot keep an expired cache alive. Pi composes that section independently of recall and can add, remove or replace it at run preparation, which can change the prompt head. For pricing, the response's own cache read and pi's warmer rescue can count the cache as alive. A prompt-shaping boundary can also count inside a survival window: the longest cache lifetime pi declares for the model, or five minutes when pi declares none, on a route that has reported cache activity. The exception is a request that read 0 with no stub committed since the previous response and only a recall edit at that prompt's tail; it counts as cold. Inside the window, stubs and recall edits behind a later message stay charged. [How taiknr works](docs/how-it-works.md#the-survival-window-behind-rewrite-pricing) has the whole rule.
 
 The whole design, with apologies to Tim Peters:
 
@@ -68,6 +70,6 @@ Half of it isn't. Stubbing old tool output is common: pi-condense, context-fold 
 ## Read more
 
 - [Advanced configuration](docs/configuration.md): installing, every setting, the conversation summary, and showing the figures in pi-jefferson.
-- [How taiknr works](docs/how-it-works.md): stubbing, recall, what goes to which provider, and how every figure is worked out.
+- [How taiknr works](docs/how-it-works.md): agent awareness, stubbing, recall, what goes to which provider, and how every figure is worked out.
 - [Two days with taiknr](docs/case-studies/two-days-with-taiknr.md): the numbers.
 - [`ARCHITECTURE.md`](ARCHITECTURE.md), [`docs/adr/`](docs/adr/) and [`AGENTS.md`](AGENTS.md): the shape of the code, the decisions behind it, and how to work on it.

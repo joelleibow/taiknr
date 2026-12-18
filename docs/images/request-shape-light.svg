@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 262" width="720" height="262" role="img" aria-labelledby="t d" font-family="Space Grotesk, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
 <title id="t">How taiknr changes a request</title>
-<desc id="d">Two rows of blocks. Without taiknr, each request carries your messages and every tool output in full. With taiknr, each settled output is a thin one-line stub, so the front of the request stays byte-identical and cacheable, and the one output your new message needs comes back at the tail for that turn only.</desc>
+<desc id="d">Without taiknr, every request carries every tool output in full. With taiknr, settled outputs are one-line stubs and only the outputs your new message needs return at the tail for that turn. Recall leaves the other message text in the same host-prepared request unchanged so a live cache can be reused; independent system-section composition can still change the prefix.</desc>
 <text x="0.0" y="18.0" fill="#1F2622" font-size="15" font-weight="600" text-anchor="start">Without taiknr, every request carries every output</text>
 <rect x="0.0" y="32" width="44" height="36" rx="3" fill="#E9EDEA" stroke="#A2ADA7" stroke-width="1"/>
 <text x="22.0" y="54.5" fill="#39423D" font-size="12" font-weight="400" text-anchor="middle">you</text>
@@ -29,8 +29,8 @@
 <rect x="223.0" y="122" width="120" height="36" rx="3" fill="#C9A24B"/>
 <text x="283.0" y="144.5" fill="#171005" font-size="12" font-weight="600" text-anchor="middle">file read</text>
 <path d="M0.0,170 V176 H173.0 V170" fill="none" stroke="#A2ADA7" stroke-width="1"/>
-<text x="0.0" y="194.0" fill="#39423D" font-size="13" font-weight="600" text-anchor="start">Same bytes every request</text>
-<text x="0.0" y="212.0" fill="#75807A" font-size="12" font-weight="400" text-anchor="start">so the cache keeps hitting</text>
+<text x="0.0" y="194.0" fill="#39423D" font-size="13" font-weight="600" text-anchor="start">Recall leaves prefix text unchanged</text>
+<text x="0.0" y="212.0" fill="#75807A" font-size="12" font-weight="400" text-anchor="start">so a live cache can hit</text>
 <path d="M176.0,170 V176 H343.0 V170" fill="none" stroke="#A2ADA7" stroke-width="1"/>
 <text x="360.0" y="136.0" fill="#39423D" font-size="13" font-weight="600" text-anchor="start">Recall, at the tail</text>
 <text x="360.0" y="154.0" fill="#75807A" font-size="12" font-weight="400" text-anchor="start">the one output this message needs,</text>

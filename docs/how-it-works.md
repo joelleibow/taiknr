@@ -1,6 +1,6 @@
 # How taiknr works
 
-The reference: what runs today, how stubbing and recall behave, what goes to which provider, and how each figure is worked out. The settings are in [Advanced configuration](configuration.md). The numbers are in the [case study](case-studies/two-days-with-taiknr.md).
+The reference: what runs today, how agent awareness, stubbing and recall behave, what goes to which provider, and how each figure is worked out. The settings are in [Advanced configuration](configuration.md). The numbers are in the [case study](case-studies/two-days-with-taiknr.md).
 
 ## What runs today
 
@@ -8,6 +8,7 @@ The reference: what runs today, how stubbing and recall behave, what goes to whi
 - `enabled` turns taiknr off for a whole session, or for one project.
 - `disabledModels` stops stubbing, recall and other operational work while the selected model's exact `provider/id` is listed. [Leaving one model out](configuration.md#leaving-one-model-out) has the matching and switching rules.
 - A broken config file is reported, and taiknr then does nothing for that session.
+- Each effectively active run preparation contributes one fixed agent-awareness section under the system prompt's `taiknr` key, even with an empty archive. Pi owns composition and delivery. [Agent awareness](#agent-awareness) has the run, replay and cost rules.
 - Once an admitted run settles while taiknr is active, each of its tool results at `minCharsToArchive` characters or more becomes a one-line stub.
 - Every stubbed output is recorded in the session file, so a resumed session, a `/tree` jump and a `/compact` all keep what was archived before them.
 - While taiknr is active, each new user message is scored against the archive once. The outputs the classifier picks come back in full at the end of that message, for that turn's requests only. Later tool-loop steps in the turn reuse the answer instead of asking again.
@@ -18,6 +19,30 @@ The reference: what runs today, how stubbing and recall behave, what goes to whi
 - `/taiknr session` reports an active session's figures on demand: pi's total, taiknr's own spend, the true total and the taiknr-less total, the tokens held back, the context use, and the sizes measured against the sizes still estimated. An inactive session gets one status line instead.
 
 Not built yet: the status readout and the `/taiknr on` and `/taiknr off` commands. The [figures](#what-each-figure-means) cover part of what those were for. `$taiknr.recallRunning` says whether a classifier scoring is running. `$taiknr.spendDollars` is what the classifier, and the summarizer when it's on, have cost. [`/taiknr session`](#taiknr-session) has the whole report.
+
+## Agent awareness
+
+Taiknr explains its own evidence to the agent through one fixed, session-independent system-prompt section. The authoritative wording lives in [`src/domain/agent-awareness.ts`](../src/domain/agent-awareness.ts); this page describes its delivery and accounting instead of keeping a second copy.
+
+Every effectively active run preparation contributes that text under the `taiknr` key. An empty archive and a run whose recall later finds nothing make no difference, and a custom message that triggers a run gets the same contribution as a user message. Unresolved or rejected config, `enabled: false`, a listed model, pending activation and a failed restore all withhold it.
+
+Presence is decided once for the prepared run. A retry, tool continuation, steer or model switch does not decide it again. If taiknr becomes active after an inactive preparation, the section waits for the next eligible preparation even when other operations resume sooner. If taiknr becomes inactive after contributing, it does not retract that prepared section, while recall and other operations follow their own revocation rules. A pending preparation can therefore omit a prior section for one run and supply it again on the next active preparation.
+
+Pi owns composition and replay. Taiknr changes no distinct peer section and never forces a whole prompt. Pi compares each contribution with the selected branch's effective sections, including a compaction checkpoint, and records an addition, replacement or removal only when that value changes. An unchanged section after resume, reload, navigation or compaction needs no new patch, and repeated omission of an absent section records no second removal. Existing conversations gain the section at their next eligible preparation; [Upgrading, and rolling back](configuration.md#upgrading-and-rolling-back) has that path.
+
+A contribution is not a delivery guarantee:
+
+- Pi applies last-writer-wins to a same-key collision, so another extension writing `taiknr` later in load order replaces taiknr's value. Distinct keys survive taiknr's own write.
+- An exact forced prompt that excludes the section masks it even when the branch carries it. A later force derived from the composed prompt can carry the section only while it remains visible there. Taiknr adds no second injection to defeat either decision.
+- A child session that loads taiknr applies its own activation gate; a fresh child without taiknr gets no local contribution. A fork can retain parent text or move a child-only section into task text, which can then reach the classifier through the existing newest-user scoring input. No child-launcher integration adds an independent delivery promise.
+
+### What agent awareness costs
+
+The section is ordinary system-prompt input wherever the main model receives it. Its input or cached-read cost is already inside pi's total, even when no output is stubbed or recalled. The true total adds only the decision and summary spend to that total, and the taiknr-less total does not subtract or isolate the section's cost either. The section has no separate figure and leaves less room for recall under the existing prepared-message estimate. If a fork moves the fixed text into the classifier's task text, its cost stays inside ordinary classifier spend instead. Taiknr adds no reserve, truncation or separate size ceiling for the section.
+
+Pi can carry an added, removed or replaced section later in the conversation or fold it into the leading system message, depending on the route. The latter can rebuild the cached head. The section's appearance, disappearance or change follows a user decision about taiknr or the prompt, so it is not a prompt-shaping boundary or a rewrite taiknr caused. `rewriteDollars` does not charge it; stub and recall transitions keep their existing accounting. [ADR 0022](adr/0022-contribute-agent-awareness-as-a-prompt-section.md) records that boundary.
+
+Recall's prefix guarantee starts after this composition. Recall leaves system messages and every message but the latest user message unchanged relative to the same host-prepared request, with the awareness section held constant. The cache-marker edit likewise compares against the same prepared payload. Neither guarantee says independent section composition leaves every prompt prefix unchanged.
 
 ## Stubbing
 
@@ -47,9 +72,9 @@ While taiknr is active, a new user message asks the configured classifier which 
 
 Switching to a listed model revokes unfinished recall work immediately. Taiknr cancels in-flight scoring without cancelling Pi's response, discards late answers and cache hits, and invalidates request and cache-point placement state. A request still waiting for that scoring goes out without its recall block. Messages already returned to Pi are not retracted, but no later payload edit, placement commit or response-fact update crosses the inactive gap. A cancelled attempt leaves no recall decision to reuse after reactivation.
 
-What the block costs depends on the route. Two routes get extra cache points: Anthropic direct (an API key or OAuth), and an Anthropic model through OpenRouter on its `anthropic-messages` api. On those, taiknr puts one cache point on the block just before recall's block. On the first request after a turn that recalled, it puts another on the last block of the message that carried recall's block. Nothing the model reads changes. Only cache markers move. So the next turn reads the recalling turn's prefix from cache instead of writing it again. The block's own price follows where it lands. It's billed as input on a request that gives up pi's own cache point for it, written on the next request, and read after that.
+What the block costs depends on the route. Two routes get extra cache points: Anthropic direct (an API key or OAuth), and an Anthropic model through OpenRouter on its `anthropic-messages` api. On those, taiknr puts one cache point on the block just before recall's block. On the first request after a turn that recalled, it puts another on the last block of the message that carried recall's block. Relative to the same prepared payload, no message text or position changes; only cache markers move, with any awareness section held constant. So the next turn reads the recalling turn's prefix from cache instead of writing it again. The block's own price follows where it lands. It's billed as input on a request that gives up pi's own cache point for it, written on the next request, and read after that.
 
-On every other route, taiknr sends the request as it built it, and the cost is unchanged. The next user message's request writes the recalling turn to its cache again, from its user message onward, once, at the write rate. That covers Bedrock, the other Anthropic-format gateways, OpenRouter's `openai-completions` path and a proxy host. `docs/adr/0009-place-cache-points-around-the-recall-block.md` records the decision and the measurements.
+On every other route, taiknr makes no cache-marker edit, so the prepared payload goes out as it arrived. The next user message's request writes the recalling turn to its cache again, from its user message onward, once, at the write rate. That covers Bedrock, the other Anthropic-format gateways, OpenRouter's `openai-completions` path and a proxy host. `docs/adr/0009-place-cache-points-around-the-recall-block.md` records the decision and the measurements.
 
 Outputs are recalled whole and in order of relevance, until the next one would take the request past pi's compaction threshold. Recall never cuts an output in half, never skips a large one for a smaller one behind it, and never removes anything from the archive.
 
@@ -156,7 +181,7 @@ At a valid, enabled listed-model start with publishing on, taiknr composes this 
 - `unreportedCalls`: calls that came back with no usage, so each one carries a size and no cost.
 - `unpricedCalls`: calls that came back with tokens at $0, which is a model with no listed price.
 
-The figures overlap, so never add them together. `tokensHeldBackTurn` and `pendingArchive` sit inside the context in use, and `tokensHeldBack` is a sum over turns, not the context in use.
+The figures overlap, so never add them together. `tokensHeldBackTurn` and `pendingArchive` sit inside the context in use, and `tokensHeldBack` is a sum over turns, not the context in use. [What agent awareness costs](#what-agent-awareness-costs) locates the section's ordinary input cost and its rewrite-accounting boundary.
 
 The totals aren't since-start any more. They're folded from taiknr's own entries in the session file. So a `/resume`, a `/fork` or a `/reload` continues them, and only `/new` starts again at zero. A session older than this version has no such entries, so its figures cover the rounds recorded since the upgrade.
 
@@ -166,7 +191,7 @@ Nothing is clamped, so `savingDollars` reads negative whenever recall and the re
 
 Taiknr decides whether the cache would have survived without its edits before it prices the stub saving and the rewrite. For two responses of the same provider and model with no compaction between them, the taiknr-less cache counts as alive when the current response's cache read exceeds the model's inferred liveness threshold, when pi's warmer would have rescued it, or when a prompt-shaping boundary falls inside the survival window without the tail zero-read exception below. With no previous request, a model switch or a compaction between the responses, the current read alone decides. The inferred cache-liveness threshold is a private input to this pricing rule, not one of taiknr's unpublished metric diagnostics.
 
-A prompt-shaping boundary is a stub committed since the previous response, a changed ordered recall-id list, or the same non-empty ordered list moved onto a newer user message. The moved block matters because it changes the prefix after the old user message even though its contents and order did not change. Rewrite pricing and recall-block pricing share that moved-block test.
+A prompt-shaping boundary is a stub committed since the previous response, a changed ordered recall-id list, or the same non-empty ordered list moved onto a newer user message. The moved block matters because it changes the prefix after the old user message even though its contents and order did not change. Rewrite pricing and recall-block pricing share that moved-block test. An agent-awareness section appearing, disappearing or changing is not a prompt-shaping boundary; [its cost boundary](#what-agent-awareness-costs) explains why.
 
 The survival window has a tail zero-read exception. If the current response read 0, no stub was committed since the previous response, and only recall changed the tail of the previous prompt, the request counts as cold even inside the window. The tail case is either a new recall block on a user message the previous prompt never sent, or a change to the block on the last user message before the previous response. A response, custom message or other message after that user message puts the edit behind a later message, so the charge stands; omitted messages do not form that divider. When the tail has to be inferred from the previous prompt, finding no earlier message or no previous assistant entry on the path leaves the charge standing; that fallback does not overrule a new block on a new user message. A stub boundary inside the window stays charged at a read of 0. The exception gates only the survival window, never a real read or a warmer rescue. [ADR 0019](adr/0019-book-a-tail-recall-only-zero-read-as-cold.md) records the rule and its measurements.
 
