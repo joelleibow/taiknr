@@ -332,9 +332,10 @@ test("earlier stubs stay in place through a listed gap and become recallable aft
 	probe.after.length = 0;
 	faux.setResponses([fauxAssistantMessage([fauxText("listed answer")], { stopReason: "stop" })]);
 	await session.prompt("listed question");
+	const branchUsers = branchUserBlocks(session);
 	expect(probe.before).toHaveLength(1);
 	expect(probe.after).toEqual(probe.before);
-	expect(probe.after[0]).not.toContain("<recalled_context>");
+	expect(userBlocks(snapshot(probe.after[0]))).toEqual(branchUsers);
 	expect(guard.requests).toHaveLength(calls);
 	expect(contextEdits(session)).toEqual(edits);
 	expect(projectedToolResult(session)?.content).toEqual([{ type: "text", text: STUB.replace("{id}", id) }, IMAGE]);
@@ -756,6 +757,17 @@ function blocksOf(message: SnapshotMessage): { type: string; text?: string }[] {
 	return typeof message.content === "string" ? [{ type: "text", text: message.content }] : message.content;
 }
 
+function userBlocks(messages: SnapshotMessage[]) {
+	return messages.filter(({ role }) => role === "user").map(blocksOf);
+}
+
+function branchUserBlocks(session: AgentSession) {
+	const messages = session.sessionManager
+		.getBranch()
+		.flatMap((entry) => (entry.type === "message" && entry.message.role === "user" ? [entry.message] : []));
+	return userBlocks(snapshot(JSON.stringify(messages)));
+}
+
 /**
  * Assert one request's recall: every message untouched but the latest user message, which gains
  * exactly one trailing text block. Returns that block's text.
@@ -856,9 +868,11 @@ test("a classifier that never answers fails open, and stubbing carries on", asyn
 	const calls = guard.requests.length;
 
 	await session.prompt("what did you see?");
+	const branchUsers = branchUserBlocks(session);
 
 	expect(errors).toEqual([]);
-	expect(JSON.stringify(transcript)).not.toContain("<recalled_context>");
+	if (transcript === undefined) throw new Error("missing provider transcript");
+	expect(userBlocks(snapshot(JSON.stringify(transcript.messages)))).toEqual(branchUsers);
 	expect(guard.requests).toHaveLength(calls + 1);
 
 	queueToolRun(faux);

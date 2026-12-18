@@ -52,7 +52,7 @@ function helperExtension(state: { session?: AgentSession; abortInTool: boolean }
 	};
 }
 
-/** A real session over an in-memory branch and a faux model, with no network and no real agent dir. */
+/** A real session over a supplied or in-memory branch and a faux model, with no network and no real agent dir. */
 export async function sessionHarness(
 	directories: HarnessDirectories,
 	options: {
@@ -62,6 +62,7 @@ export async function sessionHarness(
 		settings?: Parameters<typeof SettingsManager.inMemory>[0];
 		projectTrusted?: boolean;
 		initialModel?: "active" | "listed";
+		sessionManager?: SessionManager;
 	} = {},
 ): Promise<Harness> {
 	const state: { session?: AgentSession; abortInTool: boolean } = { abortInTool: options.abortInTool ?? false };
@@ -102,7 +103,7 @@ export async function sessionHarness(
 		model: faux.getModel(options.initialModel ?? "active"),
 		settingsManager,
 		resourceLoader,
-		sessionManager: SessionManager.inMemory(directories.workDirectory),
+		sessionManager: options.sessionManager ?? SessionManager.inMemory(directories.workDirectory),
 	});
 	state.session = session;
 	// This is what fires `session_start` and what collects extension and boundary errors.

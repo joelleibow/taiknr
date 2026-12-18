@@ -7,6 +7,7 @@ import { registerActivationAgentEndHandler } from "../../infra/pi-event-handlers
 import { registerActivationTurnEndHandler } from "../../infra/pi-event-handlers/activation-turn-end.js";
 import { registerActivationTurnStartHandler } from "../../infra/pi-event-handlers/activation-turn-start.js";
 import { registerAgentBeforeSettleHandler } from "../../infra/pi-event-handlers/agent-before-settle.js";
+import { registerBeforeAgentStartHandler } from "../../infra/pi-event-handlers/before-agent-start.js";
 import { registerBeforeProviderRequestHandler } from "../../infra/pi-event-handlers/before-provider-request.js";
 import { registerContextHandler } from "../../infra/pi-event-handlers/context.js";
 import { registerConversationSummarySettledHandler } from "../../infra/pi-event-handlers/conversation-summary-settled.js";
@@ -104,6 +105,7 @@ export default function taiknr(pi: ExtensionAPI): void {
 	});
 	registerModelSelectHandler(pi, { store, conversation, summary, activation, initialize, revoke });
 	registerActivationTurnStartHandler(pi, { store, conversation, summary, activation, initialize, revoke });
+	registerBeforeAgentStartHandler(gatedPi);
 	registerSessionTreeHandler(gatedPi, store, conversation, summary);
 	registerFiguresTreeHandler(gatedPi, { displays, conversation, store });
 	registerSessionCompactHandler(gatedPi, store, conversation);

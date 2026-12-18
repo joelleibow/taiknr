@@ -1,6 +1,6 @@
 # Advanced configuration
 
-Everything taiknr can be told, where it reads it, and what each setting changes or costs. The [README](../README.md) has the short version. How stubbing, recall and the figures behave once they're running is in [How taiknr works](how-it-works.md).
+Everything taiknr can be told, where it reads it, and what each setting changes or costs. The [README](../README.md) has the short version. How agent awareness, stubbing, recall and the figures behave once they're running is in [How taiknr works](how-it-works.md).
 
 The config file is `pi-taiknr.json`, and the npm package is `pi-taiknr`.
 
@@ -86,9 +86,13 @@ A closer `disabledModels` list replaces the whole list from the layer behind it;
 
 At every session start: a new `pi` process, `/new`, `/resume`, `/fork` or `/reload`. An edit made mid-session takes effect at the next start and not before. Nothing watches the files. Selecting another model re-evaluates the list already resolved for the session; it does not re-read either file.
 
+### Agent awareness
+
+The fixed agent-awareness system-prompt section has no setting of its own. It follows effective activation: an eligible preparation contributes it even with an empty archive, while unresolved or rejected config, `enabled: false`, a listed model, pending activation or a failed restore withholds it. A prepared run keeps that decision through retries, continuations, steers and model switches. Pi compares the contribution with the active branch and adds, replaces or removes the section only when its effective value changes. [Agent awareness](how-it-works.md#agent-awareness) has the composition, delivery and cost rules.
+
 ### Turning it off
 
-`"enabled": false` makes taiknr do nothing for that session: no staging, no settlement, no hydration, no recall, no classifier calls, no summary and no figures sent. Anything stubbed before you turned it off stays stubbed until it is back on. A valid off is silent, because a switch you set yourself needs no announcement.
+`"enabled": false` makes taiknr do nothing for that session: no staging, no settlement, no hydration, no recall, no classifier calls, no summary and no figures sent. At the next run preparation, taiknr also stops contributing the agent-awareness section, and Pi records one removal if the branch previously carried it and no other extension supplies a section under the same key; repeated inactive preparations record no second removal. Anything stubbed before you turned it off stays stubbed until it is back on. A valid off is silent, because a switch you set yourself needs no announcement.
 
 To flip it today, edit the file and run `/reload`. `/taiknr on` and `/taiknr off` arrive with the status command.
 
@@ -101,6 +105,8 @@ List a model when its cache pricing or cache behavior leaves little or no saving
 A rejected config or `enabled: false` takes precedence over a model listing. Otherwise, a listed model closes operational admission while leaving `enabled` true. It stages and settles nothing, installs no operational archive, recalls nothing, starts no classifier or summary call, edits no payload and writes no taiknr records. Outputs already stubbed stay stubbed. Outputs produced while the model is listed are not archived retrospectively; items staged before the gap keep their original text and wait for the next eligible settlement. With valid, enabled config and publishing on, a session that starts listed still publishes one opening snapshot; [Showing the figures](#showing-the-figures) has that publication and freeze rule.
 
 Switching to a listed model takes effect immediately, even during a turn. Taiknr cancels recall scoring and a summary in flight without aborting Pi's response. If scoring was running with publishing on, the deciding indicator clears once; every other footer figure keeps its last reported value until taiknr becomes active again. Switching back to an unlisted model activates at once while Pi is idle, or at the next turn if a turn is under way. Activation restores the current branch before work resumes and before any display refresh. With publishing on, that refresh reuses a listed start's declaration rather than declaring again. Switching between two unlisted models preserves work, and switching between two listed models starts none.
+
+Agent awareness follows the same admission boundary. A preparation while listed contributes no section, and Pi removes a previously effective one once, on the same terms as [turning taiknr off](#turning-it-off). The next active preparation contributes it again. A mid-run switch does not change the decision already made for that run, so a pending preparation can omit the section even though operations activate at the first turn.
 
 Use `/taiknr session`, not a frozen footer, to check current activation. An active session gets its figures. A listed selection gets one status line naming the current model and the effective list:
 
@@ -242,6 +248,10 @@ Taiknr reads the resolved switch once, at its first display initialization: duri
 Becoming inactive does not clear figures Jefferson already shows. A listed model leaves them at their last reported values, apart from the one deciding-indicator clear, and a later activation refreshes them. Jefferson clears a field only when the session shuts down. Nothing in taiknr reads a pushed figure back, so a frozen row is only ever stale to the person reading it.
 
 ## Upgrading, and rolling back
+
+Agent awareness needs no config edit and adds no key for an older loader to reject. After an upgrade, an existing conversation gains the fixed `taiknr` section at its next eligible run preparation. Later eligible preparations offer the same bytes, and Pi writes no second addition while the replayed section is unchanged. Depending on the route, Pi can carry the addition later in the conversation or rebuild the cached head once. As a main-model system section, its ordinary input or cached-read cost stays in pi's total, and the transition is not a rewrite taiknr caused; [What agent awareness costs](how-it-works.md#what-agent-awareness-costs) has the accounting boundary.
+
+Rolling back past the awareness feature or uninstalling taiknr omits the contribution at the next run preparation. As with `enabled: false` or a listed model, Pi removes a formerly effective section once and records nothing further on repeated omissions. Historical system messages stay in the session, taiknr writes no awareness-specific record to migrate, and no awareness-specific config key needs removal; the older-version rules below still apply. Reinstalling or returning to an eligible version adds the section at the next active preparation.
 
 The figures change moves taiknr to pi-jefferson's shared variables, replaces the four `taiknr.*` instruments, and starts recording the metrics in the session file. Four things follow:
 
